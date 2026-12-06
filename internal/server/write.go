@@ -4,65 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"path"
 	"strings"
 	"unicode/utf8"
 
-	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tochka/vaultmcp/internal/auth"
 	"github.com/tochka/vaultmcp/internal/vault"
 )
-
-// writeLog records every change as a JSON line (slog's JSON handler),
-// outside the vault, so that it is clear what to roll back from the sync
-// history and when. Refused writes are recorded too, at level WARN.
-type writeLog struct {
-	l *slog.Logger
-}
-
-func newWriteLog(w io.Writer) *writeLog {
-	return &writeLog{l: slog.New(slog.NewJSONHandler(w, nil))}
-}
-
-type logEntry struct {
-	Client string
-	Tool   string
-	Path   string
-	To     string // the new path of a move or delete
-	Before *int   // size before; nil for a new file
-	After  *int   // size after; nil for a move
-	Note   string
-}
-
-func (l *writeLog) add(e logEntry) {
-	attrs := []slog.Attr{slog.String("tool", e.Tool), slog.String("path", e.Path)}
-	if e.Client != "" {
-		attrs = append([]slog.Attr{slog.String("client", e.Client)}, attrs...)
-	}
-	if e.To != "" {
-		attrs = append(attrs, slog.String("to", e.To))
-	}
-	if e.Before != nil {
-		attrs = append(attrs, slog.Int("bytes_before", *e.Before))
-	}
-	if e.After != nil {
-		attrs = append(attrs, slog.Int("bytes_after", *e.After))
-	}
-	if e.Note != "" {
-		attrs = append(attrs, slog.String("note", e.Note))
-	}
-	l.l.LogAttrs(context.Background(), slog.LevelInfo, "change", attrs...)
-}
-
-// refused records a write tool call that changed nothing.
-func (l *writeLog) refused(client, tool string, err error) {
-	l.l.LogAttrs(context.Background(), slog.LevelWarn, "refused",
-		slog.String("client", client), slog.String("tool", tool), slog.String("error", err.Error()))
-}
 
 func intp(n int) *int { return &n }
 
@@ -122,21 +72,11 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 }
 
 // wrap turns a write implementation into a tool handler that knows the
-// client: the token name over HTTP, the name the client gives over stdio.
+// client (see callClient) and logs refused calls; the implementation logs
+// each change it makes.
 func wrap[A any](s *Server, tool string, f func(client string, a A) (string, error)) mcp.ToolHandlerFor[A, any] {
 	return func(_ context.Context, req *mcp.CallToolRequest, a A) (*mcp.CallToolResult, any, error) {
-		client := ""
-		var token *sdkauth.TokenInfo
-		if req != nil && req.Extra != nil {
-			token = req.Extra.TokenInfo
-		}
-		if token != nil {
-			client = token.UserID
-		} else if req != nil && req.Session != nil {
-			if p := req.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
-				client = p.ClientInfo.Name
-			}
-		}
+		client, token := callClient(req)
 		// Read tokens are served without the write tools; this is a second
 		// line in case a write tool ever reaches one.
 		if !auth.HasWrite(token) {
@@ -202,7 +142,7 @@ func (s *Server) write(client string, a WriteArgs) (string, error) {
 		e.Before = intp(len(cur))
 		verb = "Updated"
 	}
-	s.log.add(e)
+	s.log.change(e)
 	return fmt.Sprintf("%s %s · etag %s", verb, p, vault.ETag([]byte(a.Content))), nil
 }
 
@@ -252,7 +192,7 @@ func (s *Server) edit(client string, a EditArgs) (string, error) {
 	if err := s.ix.WriteFile(p, []byte(updated)); err != nil {
 		return "", err
 	}
-	s.log.add(logEntry{Client: client, Tool: "edit", Path: p, Before: intp(len(content)), After: intp(len(updated))})
+	s.log.change(logEntry{Client: client, Tool: "edit", Path: p, Before: intp(len(content)), After: intp(len(updated))})
 	return fmt.Sprintf("Edited %s: %d replacement%s · etag %s", p, n, plural(n), vault.ETag([]byte(updated))), nil
 }
 
@@ -303,7 +243,7 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	if err := s.ix.Rename(from, to); err != nil {
 		return "", err
 	}
-	s.log.add(logEntry{Client: client, Tool: "move", Path: from, To: to})
+	s.log.change(logEntry{Client: client, Tool: "move", Path: from, To: to})
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Moved %s → %s.", from, to)
@@ -339,7 +279,7 @@ func (s *Server) rewriteLinks(b *strings.Builder, client string, snap *vault.Sna
 			skipped = append(skipped, dest)
 			continue
 		}
-		s.log.add(logEntry{Client: client, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
+		s.log.change(logEntry{Client: client, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
 		updated = append(updated, dest)
 	}
 	if len(updated) > 0 {
@@ -372,7 +312,7 @@ func (s *Server) moveFolder(client string, snap *vault.Snapshot, from, toArg str
 	others := 0
 	for _, f := range files {
 		dest := to + strings.TrimPrefix(f, from)
-		s.log.add(logEntry{Client: client, Tool: "move", Path: f, To: dest, Note: "folder " + from + " → " + to})
+		s.log.change(logEntry{Client: client, Tool: "move", Path: f, To: dest, Note: "folder " + from + " → " + to})
 		if _, ok := moves[f]; !ok {
 			others++
 		}
@@ -413,7 +353,7 @@ func (s *Server) delete(client string, a DeleteArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.log.add(logEntry{Client: client, Tool: "delete", Path: p, To: dest, Before: intp(len(cur))})
+	s.log.change(logEntry{Client: client, Tool: "delete", Path: p, To: dest, Before: intp(len(cur))})
 	out := fmt.Sprintf("Moved %s to the trash (%s).", p, dest)
 	if len(linked) > 0 {
 		out += fmt.Sprintf("\n%d note%s linked to it, those links are now broken: %s", len(linked), plural(len(linked)), strings.Join(linked, ", "))

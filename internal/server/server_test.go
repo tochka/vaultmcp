@@ -37,10 +37,16 @@ func connectVault(t *testing.T, opts ...func(*server.Config)) (*mcp.ClientSessio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.WriteLog == "" {
+	if cfg.AuditLogFile() == "" {
 		srv.SetLogOutput(io.Discard)
 	}
 	t.Cleanup(func() { srv.Close() })
+	return connectServer(t, srv), cfg.Vault
+}
+
+// connectServer connects an in-memory client named test to srv.
+func connectServer(t *testing.T, srv *server.Server) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.MCP("test").Connect(ctx, st, nil); err != nil {
@@ -51,7 +57,7 @@ func connectVault(t *testing.T, opts ...func(*server.Config)) (*mcp.ClientSessio
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return cs, cfg.Vault
+	return cs
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (string, bool) {

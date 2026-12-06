@@ -23,9 +23,12 @@ hide_from_search: [Templates]
 # Leave out the write tools (edit, write, move, delete). Default: false.
 read_only: false
 
-# Append every change as a JSON line to this file. It must be outside the vault.
+# Append every tool call (read, search and the write tools, refused ones too)
+# as a JSON line to this file, also in read-only mode. It must be outside the
+# vault; created with mode 0600. Note content and tokens are never logged.
+# The old name write_log still works. Read at startup only.
 # Default: standard error (the MCP client's log).
-# write_log: /var/log/vaultmcp/writes.jsonl
+# audit_log: /var/log/vaultmcp/audit.jsonl
 
 # Time zone for today()/now() and dates without a zone. Default: the system zone.
 timezone: UTC

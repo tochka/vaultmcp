@@ -99,7 +99,7 @@ hide_from_search: [Templates]          # searchable only when asked for
 timezone: Europe/London                # for today() and dates without a zone
 trash: .trash                          # where delete moves files
 read_only: false                       # true leaves out edit, write, move and delete
-write_log: /var/log/vaultmcp/writes.jsonl  # every change as a JSON line, outside the vault; default: stderr
+audit_log: /var/log/vaultmcp/audit.jsonl  # every tool call as a JSON line, outside the vault; default: stderr
 ```
 
 ```bash
@@ -123,7 +123,7 @@ vaultmcp -config vaultmcp.yaml token revoke laptop
 vaultmcp -config vaultmcp.yaml http                                           # serves https://…/mcp behind a proxy
 ```
 
-`token create` prints the token once (`vmcp_…`) and stores only its sha256 hash in the config. A running server re-reads the config within a second, so new and revoked tokens apply without a restart. Clients send the token as a header: `Authorization: Bearer vmcp_…`. A read token sees only `read` and `search`; the write log names the token behind every change.
+`token create` prints the token once (`vmcp_…`) and stores only its sha256 hash in the config. A running server re-reads the config within a second, so new and revoked tokens apply without a restart. Clients send the token as a header: `Authorization: Bearer vmcp_…`. A read token sees only `read` and `search`.
 
 ```yaml
 http:
@@ -137,7 +137,16 @@ auth:
       from: [160.79.104.0/21]       # optional
 ```
 
-**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape; vaultmcp runs in a read-only `scratch` container (nothing but the binary) with no capabilities and no route to the internet, and sees only the vault folder.
+The audit log (`audit_log`, formerly `write_log`, which still works) records every tool call as one JSON line, read-only mode included: the token name as `client`, the tool, `outcome` (`ok` or `refused`), and for `read` the requested and resolved path (or the folder listed), `offset`, `limit` and bytes returned; for `search` the `text`, `regex` and `where` (each cut to 200 characters), `group_by`, the number of notes matched and bytes returned; for the write tools the path and the sizes before and after. Note content and tokens are never logged. So you can tell which notes an agent read and what it searched for, which a reverse proxy's access log (`POST /mcp 200`) cannot show:
+
+```json
+{"time":"…","level":"INFO","msg":"call","client":"claude-ai","tool":"read","outcome":"ok","path":"Alpha","resolved":"Projects/Alpha.md","bytes":412}
+{"time":"…","level":"INFO","msg":"call","client":"claude-ai","tool":"search","outcome":"ok","text":"meeting","where":"file.hasTag(\"project\")","matched":3,"bytes":980}
+```
+
+Failed token checks are counted per client address. A valid token is always served, even from an address that has used up its failures: claude.ai connectors share Anthropic's network with every other user, so a limit that blocked the address would let anyone lock out your agent. Once an address has 20 failures in 10 minutes, further wrong tokens from it get 429 until the window passes; requests without any token are not counted.
+
+**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape; vaultmcp runs in a read-only `scratch` container (nothing but the binary) with no capabilities and no route to the internet, and sees only the vault folder. The audit log goes to `deploy/log/audit.jsonl`.
 
 ```bash
 cd deploy
@@ -186,9 +195,9 @@ Over stdio the server is a local process, so only programs you start can use it.
 
 - Files are opened through Go's `os.Root`: nothing outside the vault folder can be read, symlinks included.
 - Dot folders (`.obsidian`, `.git`, `.trash`, …) and `exclude` folders cannot be read.
-- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every change is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what to roll back from your sync history.
+- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every tool call, reads and searches included, is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what an agent saw and what to roll back from your sync history.
 - Regex uses RE2 (no catastrophic backtracking). Filter expressions run in a small interpreter with a step limit; nothing is ever evaluated as code.
-- Tokens: 256 random bits, only the hash is stored, compared in constant time; a token can be limited to networks (`from`), and an address with 20 failed attempts in 10 minutes is refused for a while. A wrong token and a right token from the wrong network get the same answer.
+- Tokens: 256 random bits, only the hash is stored, compared in constant time; a token can be limited to networks (`from`), and an address with 20 failed attempts in 10 minutes gets 429 for further wrong tokens, while a valid token from it is still served. A wrong token and a right token from the wrong network get the same answer.
 - The HTTP transport is stateless: no sessions to hijack, nothing lost on restart.
 
 [DESIGN.md §7](DESIGN.md#7-authentication-and-security) explains the threat model.

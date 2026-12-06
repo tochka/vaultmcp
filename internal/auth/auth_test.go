@@ -2,6 +2,9 @@ package auth
 
 import (
 	"errors"
+	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
@@ -172,6 +175,58 @@ func TestLimiter(t *testing.T) {
 			}
 			if l.Blocked(b) {
 				t.Error("another address is blocked too")
+			}
+		})
+	}
+}
+
+func TestMiddlewareLimiterNeverBlocksAValidToken(t *testing.T) {
+	set, err := NewSet([]Token{
+		{Name: "claude", Hash: Hash("t-valid"), Scope: "read", From: []string{"160.79.104.0/21"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Middleware{
+		Tokens:  func() (*Set, error) { return set, nil },
+		Limiter: NewLimiter(20, 10*time.Minute),
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	h := m.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	send := func(ip, token string) int {
+		r := httptest.NewRequest("POST", "/mcp", nil)
+		r.RemoteAddr = ip + ":4000"
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	// An attacker in the shared network sends 20 wrong tokens.
+	const shared, other = "160.79.104.9", "160.79.105.1"
+	for i := range 20 {
+		if code := send(shared, "vmcp_wrong"); code != 401 {
+			t.Fatalf("failure %d: status %d, want 401 until the limit is reached", i+1, code)
+		}
+	}
+	cases := []struct {
+		name       string
+		ip, token  string
+		wantStatus int
+	}{
+		{"a valid token from an address with 20 failures is still served", shared, "t-valid", 200},
+		{"a wrong token from that address gets 429", shared, "vmcp_wrong", 429},
+		{"a request without a token from that address is not a failure and gets 401", shared, "", 401},
+		{"a valid token keeps working after more refused attempts", shared, "t-valid", 200},
+		{"a wrong token from a different address gets 401, not 429", other, "vmcp_wrong", 401},
+		{"a valid token from a different address is served", other, "t-valid", 200},
+		{"a valid token outside its networks is refused with 401 like a wrong one", "198.51.100.1", "t-valid", 401},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if code := send(c.ip, c.token); code != c.wantStatus {
+				t.Fatalf("status %d, want %d", code, c.wantStatus)
 			}
 		})
 	}

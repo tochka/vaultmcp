@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -45,11 +44,11 @@ type Server struct {
 	// locks only around single operations, so two calls could otherwise both
 	// pass their checks and then overwrite each other.
 	wmu    sync.Mutex
-	log    *writeLog
+	log    *auditLog
 	closer io.Closer
 }
 
-// Close releases the write log.
+// Close releases the audit log.
 func (s *Server) Close() error {
 	if s.closer != nil {
 		return s.closer.Close()
@@ -57,29 +56,8 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// SetLogOutput sends the write log to w (tests, the CLI).
-func (s *Server) SetLogOutput(w io.Writer) { s.log = newWriteLog(w) }
-
-// openWriteLog opens the write log for appending. It must lie outside the
-// vault: a log inside would be synced, searched and writable by agents.
-func openWriteLog(file, vaultDir string) (*os.File, error) {
-	abs, err := filepath.Abs(file)
-	if err != nil {
-		return nil, err
-	}
-	root, err := filepath.Abs(vaultDir)
-	if err != nil {
-		return nil, err
-	}
-	if rel, err := filepath.Rel(root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("write_log %s must be outside the vault", file)
-	}
-	f, err := os.OpenFile(abs, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("write_log: %w", err)
-	}
-	return f, nil
-}
+// SetLogOutput sends the audit log to w (tests, the CLI).
+func (s *Server) SetLogOutput(w io.Writer) { s.log = newAuditLog(w) }
 
 // Skill is a folder with SKILL.md.
 type Skill struct {
@@ -99,13 +77,15 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, ix: ix, now: time.Now, log: newWriteLog(os.Stderr)}
-	if cfg.WriteLog != "" && !cfg.ReadOnly {
-		f, err := openWriteLog(cfg.WriteLog, cfg.Vault)
+	s := &Server{cfg: cfg, ix: ix, now: time.Now, log: newAuditLog(os.Stderr)}
+	// The audit log records reads too, so it is opened in read-only mode as
+	// well.
+	if file := cfg.AuditLogFile(); file != "" {
+		f, err := openAuditLog(file, cfg.Vault)
 		if err != nil {
 			return nil, err
 		}
-		s.log = newWriteLog(f)
+		s.log = newAuditLog(f)
 		s.closer = f
 	}
 	fsys := ix.Root().FS()
@@ -358,8 +338,11 @@ type ReadArgs struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"Number of lines (default 2000) or folder entries (default 500) to return."`
 }
 
-func (s *Server) readTool(_ context.Context, _ *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
-	text, err := s.Read(a)
+// readTool serves read and records the call in the audit log.
+func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
+	client, _ := callClient(req)
+	text, target, err := s.read(a)
+	s.log.read(client, a, target, len(text), err)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -368,13 +351,26 @@ func (s *Server) readTool(_ context.Context, _ *mcp.CallToolRequest, a ReadArgs)
 
 // Read implements the read tool.
 func (s *Server) Read(a ReadArgs) (string, error) {
+	text, _, err := s.read(a)
+	return text, err
+}
+
+// read implements the read tool and tells what the path resolved to.
+func (s *Server) read(a ReadArgs) (string, readTarget, error) {
 	snap, err := s.ix.Snapshot()
 	if err != nil {
-		return "", err
+		return "", readTarget{}, err
 	}
 	if dir, ok := vault.FolderPath(a.Path); ok && snap.IsFolder(dir) {
-		return s.listFolder(snap, dir, a)
+		text, err := s.listFolder(snap, dir, a)
+		return text, readTarget{path: dir, folder: true}, err
 	}
+	text, p, err := readFile(snap, a)
+	return text, readTarget{path: p}, err
+}
+
+// readFile reads a file for the read tool and returns its resolved path.
+func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
 	var content, p, etag string
 	cands := snap.Lookup(a.Path)
 	switch {
@@ -386,21 +382,21 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		for i, n := range cands {
 			paths[i] = n.Path
 		}
-		return "", fmt.Errorf("%q matches several notes, give the path: %s", a.Path, strings.Join(paths, ", "))
+		return "", "", fmt.Errorf("%q matches several notes, give the path: %s", a.Path, strings.Join(paths, ", "))
 	default:
 		clean, err := vault.CleanPath(a.Path)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if snap.Opts.Hidden(clean) {
-			return "", fmt.Errorf("%s: not accessible (hidden or excluded folder)", clean)
+			return "", clean, fmt.Errorf("%s: not accessible (hidden or excluded folder)", clean)
 		}
 		data, clean, err := snap.ReadFile(clean)
 		if err != nil {
-			return "", fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
+			return "", "", fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
 		}
 		if !utf8.Valid(data) {
-			return "", fmt.Errorf("%s is a binary file", clean)
+			return "", clean, fmt.Errorf("%s is a binary file", clean)
 		}
 		content, p, etag = string(data), clean, vault.ETag(data)
 	}
@@ -415,7 +411,7 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		limit = readDefaultLines
 	}
 	if start > len(lines) && len(lines) > 0 {
-		return "", fmt.Errorf("%s has %d lines, offset %d is past the end", p, len(lines), start)
+		return "", p, fmt.Errorf("%s has %d lines, offset %d is past the end", p, len(lines), start)
 	}
 	end := min(len(lines), start-1+limit)
 
@@ -442,11 +438,14 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		}
 		header += fmt.Sprintf(" (%s: read again with offset %d)", hint, end+1)
 	}
-	return header + "\n" + body.String(), nil
+	return header + "\n" + body.String(), p, nil
 }
 
-func (s *Server) searchTool(_ context.Context, _ *mcp.CallToolRequest, req search.Request) (*mcp.CallToolResult, any, error) {
-	text, err := s.Search(req)
+// searchTool serves search and records the call in the audit log.
+func (s *Server) searchTool(_ context.Context, req *mcp.CallToolRequest, r search.Request) (*mcp.CallToolResult, any, error) {
+	client, _ := callClient(req)
+	text, matched, err := s.search(r)
+	s.log.search(client, r, matched, len(text), err)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -455,11 +454,17 @@ func (s *Server) searchTool(_ context.Context, _ *mcp.CallToolRequest, req searc
 
 // Search implements the search tool.
 func (s *Server) Search(req search.Request) (string, error) {
+	text, _, err := s.search(req)
+	return text, err
+}
+
+// search implements the search tool and counts the notes that matched.
+func (s *Server) search(req search.Request) (string, int, error) {
 	snap, err := s.ix.Snapshot()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return search.Run(snap, req, s.now())
+	return search.Exec(snap, req, s.now())
 }
 
 const listDefaultEntries = 500

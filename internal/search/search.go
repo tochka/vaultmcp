@@ -98,14 +98,21 @@ type hit struct {
 
 // Run executes a search and renders the answer as text for the model.
 func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
+	text, _, err := Exec(s, req, now)
+	return text, err
+}
+
+// Exec is Run that also returns the number of notes that matched, counted
+// before limit and outside the folders hidden from search.
+func Exec(s *vault.Snapshot, req Request, now time.Time) (string, int, error) {
 	if len(req.Text) > maxTextLen {
-		return "", fmt.Errorf("text is longer than %d characters", maxTextLen)
+		return "", 0, fmt.Errorf("text is longer than %d characters", maxTextLen)
 	}
 	if len(req.Regex) > maxRegexLen {
-		return "", fmt.Errorf("regex is longer than %d characters", maxRegexLen)
+		return "", 0, fmt.Errorf("regex is longer than %d characters", maxRegexLen)
 	}
 	if len(req.Fields) > maxFields || len(req.Sort) > maxSortFields {
-		return "", fmt.Errorf("at most %d fields and %d sort keys", maxFields, maxSortFields)
+		return "", 0, fmt.Errorf("at most %d fields and %d sort keys", maxFields, maxSortFields)
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -119,35 +126,35 @@ func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
 
 	filter, err := query.CompileFilter(req.Where)
 	if err != nil {
-		return "", fmt.Errorf("where: %w", err)
+		return "", 0, fmt.Errorf("where: %w", err)
 	}
 	fields := make([]query.Node, len(req.Fields))
 	labels := make([]string, len(req.Fields))
 	for i, f := range req.Fields {
 		labels[i], f = splitLabel(f)
 		if fields[i], err = query.Parse(f); err != nil {
-			return "", fmt.Errorf("fields[%d]: %w", i, err)
+			return "", 0, fmt.Errorf("fields[%d]: %w", i, err)
 		}
 	}
 	sortNodes := make([]query.Node, len(req.Sort))
 	for i, k := range req.Sort {
 		if sortNodes[i], err = query.Parse(k.Property); err != nil {
-			return "", fmt.Errorf("sort[%d]: %w", i, err)
+			return "", 0, fmt.Errorf("sort[%d]: %w", i, err)
 		}
 		if d := strings.ToUpper(k.Direction); d != "" && d != "ASC" && d != "DESC" {
-			return "", fmt.Errorf("sort[%d]: direction must be ASC or DESC", i)
+			return "", 0, fmt.Errorf("sort[%d]: direction must be ASC or DESC", i)
 		}
 	}
 	var groupNode query.Node
 	if req.GroupBy != "" {
 		if groupNode, err = query.Parse(req.GroupBy); err != nil {
-			return "", fmt.Errorf("group_by: %w", err)
+			return "", 0, fmt.Errorf("group_by: %w", err)
 		}
 	}
 	var re *regexp.Regexp
 	if req.Regex != "" {
 		if re, err = regexp.Compile(req.Regex); err != nil {
-			return "", fmt.Errorf("regex: %w", err)
+			return "", 0, fmt.Errorf("regex: %w", err)
 		}
 	}
 	terms := parseTerms(req.Text)
@@ -156,7 +163,7 @@ func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
 	if req.Context != "" {
 		cands := s.Lookup(req.Context)
 		if len(cands) != 1 {
-			return "", fmt.Errorf("context_path %q: %s", req.Context, describeLookup(cands))
+			return "", 0, fmt.Errorf("context_path %q: %s", req.Context, describeLookup(cands))
 		}
 		env.This = cands[0]
 	}
@@ -167,7 +174,7 @@ func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
 	for _, n := range s.Notes {
 		h, err := matchNote(env, n, filter, terms, re)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if h == nil {
 			continue
@@ -182,10 +189,10 @@ func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
 	var b strings.Builder
 	if groupNode != nil {
 		if err := writeGroups(&b, env, hits, groupNode, req.GroupBy, limit); err != nil {
-			return "", err
+			return "", 0, err
 		}
 		writeHidden(&b, hiddenMatches)
-		return b.String(), nil
+		return b.String(), len(hits), nil
 	}
 
 	for _, h := range hits {
@@ -200,7 +207,7 @@ func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
 		for _, k := range sortNodes {
 			v, err := env.Eval(k)
 			if err != nil {
-				return "", fmt.Errorf("sort: %w", err)
+				return "", 0, fmt.Errorf("sort: %w", err)
 			}
 			h.keys = append(h.keys, v)
 		}
@@ -243,7 +250,7 @@ func Run(s *vault.Snapshot, req Request, now time.Time) (string, error) {
 		}
 	}
 	writeHidden(&b, hiddenMatches)
-	return b.String(), nil
+	return b.String(), len(hits), nil
 }
 
 func describeLookup(c []*vault.Note) string {

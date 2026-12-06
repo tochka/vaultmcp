@@ -258,23 +258,30 @@ func TestHTTPWithSDKClientLogsTokenName(t *testing.T) {
 
 func TestHTTPFailuresAreRateLimited(t *testing.T) {
 	v := startHTTP(t)
+	// 20 wrong tokens from 127.0.0.1, as anyone in a shared egress network
+	// could send them.
 	for i := range 20 {
 		if r := post(t, v.url, "vmcp_wrong", listTools, nil); r.status != 401 {
 			t.Fatalf("attempt %d: status %d, want 401", i+1, r.status)
 		}
 	}
+	other := map[string]string{"X-Forwarded-For": "198.51.100.7"}
 	cases := []struct {
 		name       string
 		token      string
+		header     map[string]string
 		wantStatus int
 	}{
-		{"after 20 failures the address gets 429 even with a valid token", v.read, 429},
-		{"a request without a token is blocked too", "", 429},
+		{"after 20 failures a valid token from the same address is still served", v.read, nil, 200},
+		{"after 20 failures a wrong token from the same address gets 429", "vmcp_wrong", nil, 429},
+		{"a request without a token is not counted and still gets 401", "", nil, 401},
+		{"a wrong token from a different address gets 401", "vmcp_wrong", other, 401},
+		{"a valid token from a different address is served", v.read, other, 200},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if r := post(t, v.url, c.token, listTools, nil); r.status != c.wantStatus {
-				t.Fatalf("status %d, want %d", r.status, c.wantStatus)
+			if r := post(t, v.url, c.token, listTools, c.header); r.status != c.wantStatus {
+				t.Fatalf("status %d, want %d: %s", r.status, c.wantStatus, r.body)
 			}
 		})
 	}
@@ -409,6 +416,46 @@ func TestTokenConfigEdits(t *testing.T) {
 			}
 			if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".vaultmcp-config-*")); len(leftovers) > 0 {
 				t.Errorf("temporary files left: %v", leftovers)
+			}
+		})
+	}
+}
+
+func TestHTTPAuditLogReadOnly(t *testing.T) {
+	v := startHTTP(t, func(c *server.Config) { c.ReadOnly = true })
+	cases := []struct {
+		name     string
+		token    *string
+		body     string
+		want     []string // substrings of the audit log after the call
+		dontWant []string
+	}{
+		{name: "a read on a read-only server is logged with the token name, the tool and the path, without content or token",
+			token:    &v.read,
+			body:     `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"path":"Projects/Alpha.md"}}}`,
+			want:     []string{`"client":"reader","tool":"read","outcome":"ok","path":"Projects/Alpha.md","resolved":"Projects/Alpha.md"`},
+			dontWant: []string{"Встреча", v.read, auth.Hash(v.read)}},
+		{name: "a search by a write token on a read-only server is logged with its query",
+			token:    &v.write,
+			body:     `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"text":"ёлка"}}}`,
+			want:     []string{`"client":"writer","tool":"search","outcome":"ok","text":"ёлка","matched":1`},
+			dontWant: []string{"на складе", v.write}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if r := post(t, v.url, *c.token, c.body, nil); r.status != 200 {
+				t.Fatalf("status %d: %s", r.status, r.body)
+			}
+			log := v.log.String()
+			for _, w := range c.want {
+				if !strings.Contains(log, w) {
+					t.Errorf("audit log lacks %s:\n%s", w, log)
+				}
+			}
+			for _, w := range c.dontWant {
+				if strings.Contains(log, w) {
+					t.Errorf("audit log has %q:\n%s", w, log)
+				}
 			}
 		})
 	}

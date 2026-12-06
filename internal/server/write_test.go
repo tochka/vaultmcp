@@ -334,7 +334,7 @@ func TestDeleteToVisibleTrash(t *testing.T) {
 
 func TestWriteLog(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "writes.jsonl")
-	cs, dir := connectVault(t, func(c *server.Config) { c.WriteLog = logFile })
+	cs, dir := connectVault(t, func(c *server.Config) { c.AuditLog = logFile })
 	runSteps(t, cs, dir, []step{
 		{name: "write", tool: "write", args: map[string]any{"path": "New.md", "content": "hello\n"}},
 		{name: "edit", tool: "edit", args: map[string]any{"path": "New.md", "old": "hello", "new": "hi"}},
@@ -348,11 +348,11 @@ func TestWriteLog(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	want := []struct{ name, suffix string }{
-		{"a created file is an INFO change with the client, no size before, and the size after", `"level":"INFO","msg":"change","client":"test","tool":"write","path":"New.md","bytes_after":6}`},
-		{"an edit has both sizes", `"tool":"edit","path":"New.md","bytes_before":6,"bytes_after":3}`},
-		{"a move has the new path", `"tool":"move","path":"New.md","to":"Newer.md"}`},
-		{"a delete has the trash path and the size", `"tool":"delete","path":"Newer.md","to":".trash/Newer.md","bytes_before":3}`},
-		{"a refused call is a WARN with the error", `"level":"WARN","msg":"refused","client":"test","tool":"write","error":"\"../x.md\": no empty, \".\" or \"..\" parts allowed: give the full path from the vault root, like Projects/Alpha.md"}`},
+		{"a created file is an INFO change with the client, no size before, and the size after", `"level":"INFO","msg":"change","client":"test","tool":"write","outcome":"ok","path":"New.md","bytes_after":6}`},
+		{"an edit has both sizes", `"tool":"edit","outcome":"ok","path":"New.md","bytes_before":6,"bytes_after":3}`},
+		{"a move has the new path", `"tool":"move","outcome":"ok","path":"New.md","to":"Newer.md"}`},
+		{"a delete has the trash path and the size", `"tool":"delete","outcome":"ok","path":"Newer.md","to":".trash/Newer.md","bytes_before":3}`},
+		{"a refused call is a WARN with the error", `"level":"WARN","msg":"refused","client":"test","tool":"write","outcome":"refused","error":"\"../x.md\": no empty, \".\" or \"..\" parts allowed: give the full path from the vault root, like Projects/Alpha.md"}`},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("log has %d lines, want %d:\n%s", len(lines), len(want), data)
@@ -366,11 +366,11 @@ func TestWriteLog(t *testing.T) {
 	}
 }
 
-func TestWriteLogMustBeOutsideVault(t *testing.T) {
+func TestAuditLogMustBeOutsideVault(t *testing.T) {
 	cfg, _ := server.LoadConfig("")
 	cfg.Vault = testvault.Make(t)
-	cfg.WriteLog = filepath.Join(cfg.Vault, "log.jsonl")
+	cfg.AuditLog = filepath.Join(cfg.Vault, "log.jsonl")
 	if _, err := server.New(cfg); err == nil || !strings.Contains(err.Error(), "outside the vault") {
-		t.Errorf("a write log inside the vault must be refused, got %v", err)
+		t.Errorf("an audit log inside the vault must be refused, got %v", err)
 	}
 }
