@@ -1,1 +1,4 @@
 /bin/
+deploy/.env
+deploy/log/*
+!deploy/log/.gitkeep

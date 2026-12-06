@@ -8,7 +8,7 @@
 - **Edits like code.** `edit` replaces an exact fragment, as coding agents already do; `move` rewrites links across the vault, as Obsidian does; `delete` only moves to the trash.
 - **Raw Markdown.** No rendering, no Canvas, no plugins. What the agent reads is what is on disk.
 
-> **Status: early.** Stage 2: reading and writing over stdio. A remote HTTPS mode with per-client tokens is next. See [DESIGN.md](DESIGN.md) for the plan.
+> **Status: early.** Stage 3: reading and writing over stdio, or remotely over HTTPS with per-client tokens. OAuth sign-in is next. See [DESIGN.md](DESIGN.md) for the plan.
 
 ## Quick start
 
@@ -111,6 +111,64 @@ Things read from the vault's `.obsidian/` folder, so you do not have to configur
 - the templates folder (core Templates or Templater), hidden from search by default so templates do not show up as real notes;
 - the link format for new links (`newLinkFormat`), used when `move` rewrites a link that would no longer resolve.
 
+## Remote mode
+
+Run the server where the vault is synced (a VPS, a home server) and connect from claude.ai, Claude Code, Managed Agents or Devin. Each client gets its own token: read or write, optionally accepted only from listed networks, revoked with one command.
+
+```bash
+vaultmcp -config vaultmcp.yaml token create claude-ai -from 160.79.104.0/21   # read-only, from Anthropic's network
+vaultmcp -config vaultmcp.yaml token create laptop -scope write
+vaultmcp -config vaultmcp.yaml token list
+vaultmcp -config vaultmcp.yaml token revoke laptop
+vaultmcp -config vaultmcp.yaml http                                           # serves https://…/mcp behind a proxy
+```
+
+`token create` prints the token once (`vmcp_…`) and stores only its sha256 hash in the config. A running server re-reads the config within a second, so new and revoked tokens apply without a restart. Clients send the token as a header: `Authorization: Bearer vmcp_…`. A read token sees only `read` and `search`; the write log names the token behind every change.
+
+```yaml
+http:
+  listen: [127.0.0.1:8080]          # default
+  trusted_proxies: [127.0.0.1]      # whose X-Forwarded-For to believe for `from`
+auth:
+  tokens:                           # written by `token create`
+    - name: claude-ai
+      hash: sha256:…
+      scope: read                   # read | write
+      from: [160.79.104.0/21]       # optional
+```
+
+**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape; vaultmcp runs in a read-only distroless container with no capabilities and no route to the internet, and sees only the vault folder.
+
+```bash
+cd deploy
+echo "DOMAIN=mcp.example.com" > .env
+echo "VAULT=/srv/vault" >> .env
+docker compose build
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/config:/config" vaultmcp -config /config/vaultmcp.yaml token create claude-ai -from 160.79.104.0/21
+docker compose up -d
+```
+
+Open ports 80 and 443 only to the networks your clients use, in the provider's firewall or with nftables, so that the rest of the internet cannot even connect:
+
+```
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state established,related accept
+    iif lo accept
+    tcp dport 22 accept                                                 # or only your own networks
+    tcp dport { 80, 443 } ip saddr { 160.79.104.0/21, 203.0.113.0/24 } accept   # Anthropic + yours
+  }
+}
+```
+
+(Docker publishes ports through its own chains, so with Docker the provider's firewall, or rules in the `DOCKER-USER` chain, are the place for this.) Port 80 is used only for the certificate.
+
+**Connecting clients:**
+- claude.ai and Claude Desktop: Settings → Connectors → Add custom connector, URL `https://mcp.example.com/mcp`, with the header `Authorization: Bearer vmcp_…`.
+- Claude Code: `claude mcp add --transport http vault https://mcp.example.com/mcp --header "Authorization: Bearer $VAULTMCP_TOKEN"` (keep the token in an environment variable, never in a repository).
+- Managed Agents, Devin, scripts: the same URL and header.
+
 ## Writing instructions and skills for your vault
 
 The server knows nothing about how you organise notes; your vault tells the agent. A good `AGENTS.md` at the vault root says:
@@ -122,14 +180,16 @@ Skills are for repeated work — a weekly review, filing an inbox, closing a pro
 
 ## Security
 
-The server is a local process talking over stdio, so only programs you start can use it. Run it with `-read-only` (or `read_only: true`) for agents that should not change notes.
+Over stdio the server is a local process, so only programs you start can use it. Run it with `-read-only` (or `read_only: true`) for agents that should not change notes. In remote mode every request needs a token; give write tokens only to clients that need them.
 
 - Files are opened through Go's `os.Root`: nothing outside the vault folder can be read, symlinks included.
 - Dot folders (`.obsidian`, `.git`, `.trash`, …) and `exclude` folders cannot be read.
 - Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every change is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what to roll back from your sync history.
 - Regex uses RE2 (no catastrophic backtracking). Filter expressions run in a small interpreter with a step limit; nothing is ever evaluated as code.
+- Tokens: 256 random bits, only the hash is stored, compared in constant time; a token can be limited to networks (`from`), and an address with 20 failed attempts in 10 minutes is refused for a while. A wrong token and a right token from the wrong network get the same answer.
+- The HTTP transport is stateless: no sessions to hijack, nothing lost on restart.
 
-The remote mode will add per-client tokens, a network allowlist, TLS through a reverse proxy and a locked-down container. [DESIGN.md §7](DESIGN.md#7-authentication-and-security) explains the threat model.
+[DESIGN.md §7](DESIGN.md#7-authentication-and-security) explains the threat model.
 
 ## Development
 

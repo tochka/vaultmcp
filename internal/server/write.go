@@ -10,8 +10,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/tochka/vaultmcp/internal/auth"
 	"github.com/tochka/vaultmcp/internal/vault"
 )
 
@@ -119,14 +121,28 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 	}, wrap(s, "delete", s.delete))
 }
 
-// wrap turns a write implementation into a tool handler that knows the client.
+// wrap turns a write implementation into a tool handler that knows the
+// client: the token name over HTTP, the name the client gives over stdio.
 func wrap[A any](s *Server, tool string, f func(client string, a A) (string, error)) mcp.ToolHandlerFor[A, any] {
 	return func(_ context.Context, req *mcp.CallToolRequest, a A) (*mcp.CallToolResult, any, error) {
 		client := ""
-		if req != nil && req.Session != nil {
+		var token *sdkauth.TokenInfo
+		if req != nil && req.Extra != nil {
+			token = req.Extra.TokenInfo
+		}
+		if token != nil {
+			client = token.UserID
+		} else if req != nil && req.Session != nil {
 			if p := req.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
 				client = p.ClientInfo.Name
 			}
+		}
+		// Read tokens are served without the write tools; this is a second
+		// line in case a write tool ever reaches one.
+		if !auth.HasWrite(token) {
+			err := errors.New("this token is read-only")
+			s.log.refused(client, tool, err)
+			return nil, nil, err
 		}
 		text, err := f(client, a)
 		if err != nil {

@@ -29,3 +29,19 @@ read_only: false
 
 # Time zone for today()/now() and dates without a zone. Default: the system zone.
 timezone: UTC
+
+# HTTP mode (`vaultmcp -config this.yaml http`).
+http:
+  # Addresses to listen on. Default: 127.0.0.1:8080 (behind a reverse proxy on this host).
+  listen: [127.0.0.1:8080]
+  # Reverse proxies whose X-Forwarded-For is believed when checking a token's from list.
+  trusted_proxies: [127.0.0.1]
+
+# One token per client, written by `vaultmcp -config this.yaml token create NAME [-scope write] [-from CIDR,...]`
+# and removed by `token revoke NAME`. Only the sha256 is stored; changes apply without a restart.
+auth:
+  tokens: []
+  #  - name: claude-ai
+  #    hash: sha256:…
+  #    scope: read            # read | write
+  #    from: [160.79.104.0/21]
