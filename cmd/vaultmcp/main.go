@@ -50,24 +50,41 @@ func run() error {
 		return tokenCmd(*configPath, args[1:])
 	}
 
-	cfg, err := server.LoadConfig(*configPath)
-	if err != nil {
-		return err
+	// Command-line flags override the config, also when it is reloaded.
+	adjust := func(c *server.Config) {
+		if *vaultPath != "" {
+			c.Vault = *vaultPath
+		}
+		if *readOnly {
+			c.ReadOnly = true
+		}
+		if *listen != "" {
+			c.HTTP.Listen = strings.Split(*listen, ",")
+		}
+		if c.Vault != "" {
+			if abs, err := filepath.Abs(c.Vault); err == nil {
+				c.Vault = abs
+			}
+		}
 	}
-	if *vaultPath != "" {
-		cfg.Vault = *vaultPath
-	}
-	if *readOnly {
-		cfg.ReadOnly = true
-	}
-	if *listen != "" {
-		cfg.HTTP.Listen = strings.Split(*listen, ",")
+	var (
+		cf  *server.ConfigFile
+		cfg *server.Config
+		err error
+	)
+	if *configPath != "" {
+		if cf, err = server.NewConfigFile(*configPath, adjust); err != nil {
+			return err
+		}
+		cfg, _ = cf.Get()
+	} else {
+		if cfg, err = server.LoadConfig(""); err != nil {
+			return err
+		}
+		adjust(cfg)
 	}
 	if cfg.Vault == "" {
 		return fmt.Errorf("no vault: pass -vault or set vault in the config")
-	}
-	if cfg.Vault, err = filepath.Abs(cfg.Vault); err != nil {
-		return err
 	}
 	srv, err := server.New(cfg)
 	if err != nil {
@@ -79,6 +96,9 @@ func run() error {
 	if len(args) > 0 {
 		cmd = args[0]
 	}
+	if cf != nil && (cmd == "serve" || cmd == "http") {
+		srv.Watch(cf)
+	}
 	switch cmd {
 	case "serve":
 		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -87,10 +107,10 @@ func run() error {
 		defer stop()
 		return srv.MCP(version).Run(ctx, &mcp.StdioTransport{})
 	case "http":
-		if *configPath == "" {
+		if cf == nil {
 			return fmt.Errorf("http needs -config: the tokens live in the config file")
 		}
-		return serveHTTP(srv, cfg, *configPath)
+		return serveHTTP(srv, cfg, cf, *configPath)
 	case "search":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: search '<JSON request>'")

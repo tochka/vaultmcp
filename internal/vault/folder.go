@@ -168,7 +168,7 @@ func StrictFolderPath(p string) (string, error) {
 // looked up on disk rather than in the index. Hidden folders are reported as
 // not existing.
 func (ix *Index) IsFolderOnDisk(p string) bool {
-	if p == "" || ix.opts.Hidden(p) {
+	if p == "" || ix.opts.Load().Hidden(p) {
 		return false
 	}
 	real, exists, err := ix.locate(p)
@@ -198,15 +198,15 @@ func (ix *Index) RenameFolder(from, to string) ([]string, error) {
 		} else if c != p {
 			return nil, fmt.Errorf("%s: path is not in NFC", p)
 		}
-		if ix.opts.Hidden(p) {
+		if ix.opts.Load().Hidden(p) {
 			return nil, fmt.Errorf("%s: not accessible (hidden or excluded folder)", p)
 		}
 	}
 	if within(to, from) && !strings.EqualFold(to, from) {
 		return nil, fmt.Errorf("%s lies inside %s: a folder cannot move into itself", to, from)
 	}
-	special := []struct{ dir, what string }{{ix.opts.Trash, "the trash folder"}, {ix.opts.TemplatesFolder, "the templates folder"}}
-	for _, e := range ix.opts.Exclude {
+	special := []struct{ dir, what string }{{ix.opts.Load().Trash, "the trash folder"}, {ix.opts.Load().TemplatesFolder, "the templates folder"}}
+	for _, e := range ix.opts.Load().Exclude {
 		special = append(special, struct{ dir, what string }{e, "the excluded folder " + e})
 	}
 	for _, sp := range special {
@@ -239,7 +239,7 @@ func (ix *Index) RenameFolder(from, to string) ([]string, error) {
 			return nil
 		}
 		p := path.Join(from, norm.NFC.String(strings.TrimPrefix(real, realFrom+"/")))
-		if ix.opts.Hidden(p) {
+		if ix.opts.Load().Hidden(p) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}

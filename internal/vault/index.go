@@ -40,13 +40,19 @@ type Options struct {
 
 // Index keeps an up-to-date Snapshot of the vault. Re-scanning only stats
 // files and re-reads those whose size or mtime changed, so it is cheap enough
-// to run lazily on requests instead of relying on file-system notifications.
+// to run lazily on requests instead of relying on file-system notifications,
+// which do not cross network file systems and some Docker setups. A re-scan
+// that finds nothing changed keeps the snapshot, and with it the caches that
+// hang off it.
 type Index struct {
-	opts    Options
 	root    *os.Root
-	mu      sync.Mutex // serialises refreshes
+	opts    atomic.Pointer[Options] // effective options: base plus .obsidian/ settings
+	mu      sync.Mutex              // serialises refreshes
 	current atomic.Pointer[Snapshot]
+	scanned atomic.Int64    // when the vault was last scanned, Unix nanoseconds
 	dirty   atomic.Bool     // the server changed files: re-scan on the next request
+	base    Options         // options as given, before autodetection; guarded by mu
+	sig     string          // size and mtime of the .obsidian/ settings files; guarded by mu
 	stale   map[string]bool // on-disk paths to re-read even if size and mtime match; guarded by mu
 }
 
@@ -58,6 +64,32 @@ func Open(opts Options) (*Index, error) {
 	root, err := os.OpenRoot(opts.Root)
 	if err != nil {
 		return nil, fmt.Errorf("open vault: %w", err)
+	}
+	ix := &Index{root: root, base: opts, stale: map[string]bool{}}
+	if _, err := ix.Refresh(); err != nil {
+		return nil, err
+	}
+	return ix, nil
+}
+
+// SetOptions replaces the options the vault was opened with (a reloaded
+// config). The next snapshot applies them; Root cannot change.
+func (ix *Index) SetOptions(opts Options) {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	opts.Root = ix.base.Root
+	ix.base = opts
+	ix.sig = "" // recompute the effective options
+	ix.dirty.Store(true)
+}
+
+// effective fills in the zero values of base, partly from the vault's own
+// .obsidian/ settings.
+func effective(root *os.Root, base Options) *Options {
+	opts := base
+	opts.Exclude = append([]string(nil), base.Exclude...)
+	if base.SearchHidden != nil { // empty but set means "none", not the default
+		opts.SearchHidden = append(make([]string, 0, len(base.SearchHidden)), base.SearchHidden...)
 	}
 	if opts.Trash == "" {
 		opts.Trash = ".trash"
@@ -82,15 +114,33 @@ func Open(opts Options) (*Index, error) {
 	for i, f := range opts.SearchHidden {
 		opts.SearchHidden[i] = strings.Trim(norm.NFC.String(f), "/")
 	}
-	ix := &Index{opts: opts, root: root, stale: map[string]bool{}}
-	if _, err := ix.Refresh(); err != nil {
-		return nil, err
+	return &opts
+}
+
+// settingsFiles are the .obsidian/ files detectSettings reads.
+var settingsFiles = []string{
+	".obsidian/templates.json",
+	".obsidian/plugins/templater-obsidian/data.json",
+	".obsidian/types.json",
+	".obsidian/app.json",
+}
+
+// settingsSig identifies the current state of the settings files, so that a
+// re-scan re-reads them only when one changed.
+func settingsSig(root *os.Root) string {
+	var b strings.Builder
+	for _, f := range settingsFiles {
+		if st, err := root.Stat(f); err == nil {
+			fmt.Fprintf(&b, "%d:%d;", st.Size(), st.ModTime().UnixNano())
+		} else {
+			b.WriteString("-;")
+		}
 	}
-	return ix, nil
+	return b.String()
 }
 
 // Options returns the effective options.
-func (ix *Index) Options() Options { return ix.opts }
+func (ix *Index) Options() Options { return *ix.opts.Load() }
 
 // Root returns the vault root handle; all file access goes through it, so no
 // path can escape the vault, symlinks included.
@@ -100,10 +150,14 @@ func (ix *Index) Root() *os.Root { return ix.root }
 // than MaxAge.
 func (ix *Index) Snapshot() (*Snapshot, error) {
 	s := ix.current.Load()
-	if s != nil && !ix.dirty.Load() && time.Since(s.Built) < ix.opts.MaxAge {
+	if s != nil && !ix.dirty.Load() && ix.sinceScan() < ix.opts.Load().MaxAge {
 		return s, nil
 	}
 	return ix.Refresh()
+}
+
+func (ix *Index) sinceScan() time.Duration {
+	return time.Duration(time.Now().UnixNano() - ix.scanned.Load())
 }
 
 func detectSettings(root *os.Root, o *Options) {
@@ -160,22 +214,34 @@ func (o *Options) Hidden(p string) bool {
 	return false
 }
 
-// Refresh re-scans the vault and publishes a new snapshot.
+// Refresh re-scans the vault and publishes a new snapshot if anything
+// changed: a note, or the settings in .obsidian/.
 func (ix *Index) Refresh() (*Snapshot, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	if s := ix.current.Load(); s != nil && !ix.dirty.Load() && time.Since(s.Built) < 200*time.Millisecond {
+	if s := ix.current.Load(); s != nil && !ix.dirty.Load() && ix.sinceScan() < 200*time.Millisecond {
 		return s, nil
 	}
 	ix.dirty.Store(false)
 	stale := ix.stale
 	ix.stale = map[string]bool{}
+	start := time.Now()
+
+	changed := false
+	if sig := settingsSig(ix.root); sig != ix.sig || ix.opts.Load() == nil {
+		ix.sig = sig
+		ix.opts.Store(effective(ix.root, ix.base))
+		changed = true
+	}
+	opts := ix.opts.Load()
 
 	prev := map[string]*Note{}
 	if s := ix.current.Load(); s != nil {
 		for _, n := range s.Notes {
 			prev[n.Real] = n
 		}
+	} else {
+		changed = true
 	}
 
 	var notes []*Note
@@ -191,7 +257,7 @@ func (ix *Index) Refresh() (*Snapshot, error) {
 			return nil
 		}
 		p := norm.NFC.String(real)
-		if ix.opts.Hidden(p) {
+		if opts.Hidden(p) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -212,14 +278,22 @@ func (ix *Index) Refresh() (*Snapshot, error) {
 		if err != nil {
 			return nil
 		}
+		changed = true
 		notes = append(notes, parseNote(p, real, data, info.Size(), info.ModTime(), birthTime(info)))
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("scan vault: %w", err)
 	}
-	s := newSnapshot(notes, &ix.opts, ix.root)
+	// Every note kept from the previous snapshot is a distinct one of its
+	// notes, so the same count means none was added or removed.
+	if !changed && len(notes) == len(prev) {
+		ix.scanned.Store(start.UnixNano())
+		return ix.current.Load(), nil
+	}
+	s := newSnapshot(notes, opts, ix.root)
 	ix.current.Store(s)
+	ix.scanned.Store(start.UnixNano())
 	return s, nil
 }
 

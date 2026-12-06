@@ -3,6 +3,7 @@ package vault_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,105 @@ func TestRefreshPicksUpChanges(t *testing.T) {
 	}
 	if s1.Note("Home.md") != s2.Note("Home.md") {
 		t.Error("unchanged note was re-parsed")
+	}
+}
+
+func TestRefreshSteps(t *testing.T) {
+	dir := testvault.Make(t)
+	ix, _ := open(t, dir)
+	put := func(p, content string) func(*testing.T) {
+		return func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, p), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	steps := []struct {
+		name    string
+		change  func(t *testing.T)
+		wantNew bool // a new snapshot rather than the previous one
+		check   func(t *testing.T, s *vault.Snapshot)
+	}{
+		{"a re-scan that finds nothing changed keeps the snapshot and its caches",
+			func(*testing.T) {}, false, nil},
+		{"an edited note gives a new snapshot with the new text",
+			put("Home.md", "# Home\n\nNow links to [[Beta]].\n"), true,
+			func(t *testing.T, s *vault.Snapshot) {
+				for _, n := range s.Backlinks("Projects/Alpha.md") {
+					if n.Path == "Home.md" {
+						t.Error("Home dropped its link to Alpha but is still a backlink")
+					}
+				}
+				if s.Note("Home.md").Links[0].Target != "Beta" {
+					t.Errorf("Home links = %v, want Beta", s.Note("Home.md").Links)
+				}
+			}},
+		{"a deleted note gives a new snapshot without it",
+			func(t *testing.T) {
+				if err := os.Remove(filepath.Join(dir, "Projects", "Gamma.md")); err != nil {
+					t.Fatal(err)
+				}
+			}, true,
+			func(t *testing.T, s *vault.Snapshot) {
+				if s.Note("Projects/Gamma.md") != nil {
+					t.Error("deleted note still indexed")
+				}
+			}},
+		{"an edited .obsidian/types.json is applied without a restart",
+			put(".obsidian/types.json", `{"types": {"rating": "text"}}`), true,
+			func(t *testing.T, s *vault.Snapshot) {
+				if s.Opts.Types["rating"] != "text" {
+					t.Errorf("types = %v, want rating: text", s.Opts.Types)
+				}
+			}},
+		{"a templates folder changed in Obsidian is hidden from search instead of the old one",
+			put(".obsidian/templates.json", `{"folder": "Daily"}`), true,
+			func(t *testing.T, s *vault.Snapshot) {
+				if s.Opts.TemplatesFolder != "Daily" || !slices.Contains(s.Opts.SearchHidden, "Daily") || slices.Contains(s.Opts.SearchHidden, "Templates") {
+					t.Errorf("templates folder %q, search hides %v; want Daily", s.Opts.TemplatesFolder, s.Opts.SearchHidden)
+				}
+			}},
+		{"options set at run time hide a newly excluded folder",
+			func(*testing.T) {
+				ix.SetOptions(vault.Options{Root: dir, Exclude: []string{"Projects/"}, MaxAge: time.Nanosecond})
+			}, true,
+			func(t *testing.T, s *vault.Snapshot) {
+				if s.Note("Projects/Alpha.md") != nil || s.Note("Home.md") == nil {
+					t.Error("Projects should be excluded and the rest still indexed")
+				}
+				if got := ix.Options().Exclude; !slices.Equal(got, []string{"Projects"}) {
+					t.Errorf("exclude = %v, want [Projects]", got)
+				}
+			}},
+		{"options set at run time cannot move the vault root",
+			func(*testing.T) {
+				ix.SetOptions(vault.Options{Root: t.TempDir(), MaxAge: time.Nanosecond})
+			}, true,
+			func(t *testing.T, s *vault.Snapshot) {
+				if s.Note("Projects/Alpha.md") == nil {
+					t.Error("the vault opened at start should still be indexed")
+				}
+			}},
+	}
+	prev, err := ix.Fresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range steps {
+		t.Run(st.name, func(t *testing.T) {
+			st.change(t)
+			s, err := ix.Fresh()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s != prev; got != st.wantNew {
+				t.Errorf("new snapshot = %v, want %v", got, st.wantNew)
+			}
+			if st.check != nil {
+				st.check(t, s)
+			}
+			prev = s
+		})
 	}
 }
 

@@ -1,4 +1,6 @@
 # vaultmcp example config. Only vault is required.
+# A running server re-reads this file within a second of an edit; only vault,
+# http.listen and audit_log need a restart.
 
 vault: /path/to/vault
 

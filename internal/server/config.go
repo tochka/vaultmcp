@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -74,6 +75,11 @@ func LoadConfig(path string) (*Config, error) {
 	if c.AuditLog != "" && c.WriteLog != "" && c.AuditLog != c.WriteLog {
 		return nil, fmt.Errorf("%s: audit_log and write_log (its old name) name different files: keep audit_log", path)
 	}
+	if c.Timezone != "" {
+		if _, err := time.LoadLocation(c.Timezone); err != nil {
+			return nil, fmt.Errorf("%s: timezone: %w", path, err)
+		}
+	}
 	if c.Instructions == nil {
 		c.Instructions = []string{"AGENTS.md", "CLAUDE.md"}
 	}
@@ -100,4 +106,82 @@ func (c *Config) VaultOptions() (vault.Options, error) {
 		o.Location = loc
 	}
 	return o, nil
+}
+
+// ConfigFile is a config file that is re-read when it changes (checked at
+// most once a second, by size and mtime), so that edits, such as a token
+// created or revoked with the CLI, take effect without a restart.
+type ConfigFile struct {
+	path   string
+	adjust func(*Config) // re-applies command-line overrides to each read
+	now    func() time.Time
+
+	mu      sync.Mutex
+	checked time.Time
+	mtime   time.Time
+	size    int64
+	cfg     *Config // the last valid config
+	tokens  *auth.Set
+	err     error // why the file as it is now cannot be used
+}
+
+// NewConfigFile loads the config at path. adjust, if not nil, is applied to
+// every config read from the file, the first one included.
+func NewConfigFile(path string, adjust func(*Config)) (*ConfigFile, error) {
+	c := &ConfigFile{path: path, adjust: adjust, now: time.Now}
+	if _, err := c.Get(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Get returns the current config. While the file is missing or invalid it
+// returns the last valid config together with the error. The pointer stays
+// the same until the file changes.
+func (c *ConfigFile) Get() (*Config, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if c.cfg != nil || c.err != nil {
+		if now.Sub(c.checked) < time.Second {
+			return c.cfg, c.err
+		}
+	}
+	c.checked = now
+	st, err := os.Stat(c.path)
+	if err != nil {
+		c.err = err
+		return c.cfg, err
+	}
+	if (c.cfg != nil || c.err != nil) && st.ModTime().Equal(c.mtime) && st.Size() == c.size {
+		return c.cfg, c.err
+	}
+	c.mtime, c.size = st.ModTime(), st.Size()
+	cfg, err := LoadConfig(c.path)
+	if err != nil {
+		c.err = err
+		return c.cfg, err
+	}
+	if c.adjust != nil {
+		c.adjust(cfg)
+	}
+	tokens, err := auth.NewSet(cfg.Auth.Tokens)
+	if err != nil {
+		c.err = err
+		return c.cfg, err
+	}
+	c.cfg, c.tokens, c.err = cfg, tokens, nil
+	return cfg, nil
+}
+
+// Tokens returns the current tokens. If the file becomes invalid, it returns
+// an error, and every request is refused until the file is fixed: a broken
+// edit must not leave a revoked token working.
+func (c *ConfigFile) Tokens() (*auth.Set, error) {
+	if _, err := c.Get(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tokens, nil
 }

@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -34,11 +37,14 @@ const (
 
 // Server holds the index and the vault-provided context.
 type Server struct {
-	cfg   *Config
-	ix    *vault.Index
-	now   func() time.Time
-	instr string // path of the instructions file, "" if none
-	skill []Skill
+	ix  *vault.Index
+	now func() time.Time
+
+	st      atomic.Pointer[state]
+	checked atomic.Int64 // when state was last checked, Unix nanoseconds
+	smu     sync.Mutex   // serialises state checks
+	cfgFile *ConfigFile  // nil: the config never changes
+	seen    *Config      // the config last taken from cfgFile; guarded by smu
 	// wmu makes each write tool call one step: its checks (etag, existence,
 	// the link plan of a move) and the writes based on them. vault.Index
 	// locks only around single operations, so two calls could otherwise both
@@ -77,7 +83,7 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, ix: ix, now: time.Now, log: newAuditLog(os.Stderr)}
+	s := &Server{ix: ix, now: time.Now, log: newAuditLog(os.Stderr)}
 	// The audit log records reads too, so it is opened in read-only mode as
 	// well.
 	if file := cfg.AuditLogFile(); file != "" {
@@ -88,22 +94,126 @@ func New(cfg *Config) (*Server, error) {
 		s.log = newAuditLog(f)
 		s.closer = f
 	}
-	fsys := ix.Root().FS()
+	s.st.Store(s.discover(cfg))
+	s.checked.Store(s.now().UnixNano())
+	return s, nil
+}
+
+// state is what the server serves under one config: the config itself and
+// what it found in the vault with it. It never changes; a reload or a change
+// in the vault makes a new one.
+type state struct {
+	cfg   *Config
+	instr string // path of the instructions file, "" if none
+	skill []Skill
+}
+
+// discover finds the instructions file and the skills for cfg.
+func (s *Server) discover(cfg *Config) *state {
+	st := &state{cfg: cfg}
+	fsys := s.ix.Root().FS()
 	for _, p := range cfg.Instructions {
-		if st, err := fs.Stat(fsys, p); err == nil && !st.IsDir() {
-			s.instr = p
+		if fi, err := fs.Stat(fsys, p); err == nil && !fi.IsDir() {
+			st.instr = p
 			break
 		}
 	}
-	s.skill = discoverSkills(fsys, cfg.Skills)
-	return s, nil
+	st.skill = discoverSkills(fsys, cfg.Skills)
+	return st
+}
+
+// Watch makes the server follow the config file: an edit takes effect
+// within a second, without a restart, except for the settings listed in
+// restartOnly. While the file is invalid the server keeps the last valid
+// config (and the HTTP mode refuses every request, see ConfigFile.Tokens).
+func (s *Server) Watch(cf *ConfigFile) {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	s.cfgFile = cf
+	s.seen, _ = cf.Get()
+}
+
+// reloadEvery is how often the config file and the vault's instructions
+// and skills are checked for changes.
+const reloadEvery = time.Second
+
+// state returns the current state, checking first, at most once every
+// reloadEvery, whether the config, the instructions file or the skills
+// changed.
+func (s *Server) state() *state {
+	if time.Duration(s.now().UnixNano()-s.checked.Load()) < reloadEvery {
+		return s.st.Load()
+	}
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	cur := s.st.Load()
+	now := s.now().UnixNano()
+	if time.Duration(now-s.checked.Load()) < reloadEvery {
+		return cur
+	}
+	s.checked.Store(now)
+	cfg := cur.cfg
+	if s.cfgFile != nil {
+		if c, err := s.cfgFile.Get(); err == nil && c != s.seen {
+			s.seen = c
+			cfg = s.apply(cur.cfg, c)
+		}
+	}
+	next := s.discover(cfg)
+	if next.cfg == cur.cfg && next.instr == cur.instr && reflect.DeepEqual(next.skill, cur.skill) {
+		return cur
+	}
+	s.st.Store(next)
+	return next
+}
+
+// restartOnly lists the settings that take effect only on a restart: the
+// vault opened, the sockets listened on and the audit log opened at start.
+var restartOnly = []struct {
+	name string
+	get  func(*Config) any
+	set  func(dst, src *Config)
+}{
+	{"vault", func(c *Config) any { return c.Vault }, func(d, s *Config) { d.Vault = s.Vault }},
+	{"http.listen", func(c *Config) any { return c.HTTP.Listen }, func(d, s *Config) { d.HTTP.Listen = s.HTTP.Listen }},
+	{"audit_log", func(c *Config) any { return c.AuditLogFile() }, func(d, s *Config) { d.AuditLog, d.WriteLog = s.AuditLog, s.WriteLog }},
+}
+
+// apply switches from the running config old to the reloaded next and
+// returns the config now in effect: next, with the restart-only settings of
+// old.
+func (s *Server) apply(old, next *Config) *Config {
+	c := *next
+	for _, r := range restartOnly {
+		if !reflect.DeepEqual(r.get(old), r.get(&c)) {
+			slog.Warn("config: setting changed, restart to apply it", "setting", r.name)
+			r.set(&c, old)
+		}
+	}
+	if opts, err := c.VaultOptions(); err == nil { // LoadConfig checked it
+		s.ix.SetOptions(opts)
+	}
+	slog.Info("config reloaded")
+	return &c
+}
+
+// snapshot returns the current snapshot, applying a reloaded config first.
+func (s *Server) snapshot() (*vault.Snapshot, error) {
+	s.state()
+	return s.ix.Snapshot()
+}
+
+// fresh re-scans the vault, applying a reloaded config first.
+func (s *Server) fresh() (*vault.Snapshot, error) {
+	s.state()
+	return s.ix.Fresh()
 }
 
 // Index exposes the vault index (for the CLI).
 func (s *Server) Index() *vault.Index { return s.ix }
 
 // Skills returns the discovered skills.
-func (s *Server) Skills() []Skill { return s.skill }
+func (s *Server) Skills() []Skill { return s.state().skill }
 
 func discoverSkills(fsys fs.FS, dirs []string) []Skill {
 	var out []Skill
@@ -179,7 +289,9 @@ func skillURI(name string, file string) string {
 }
 
 // Instructions composes the text sent in the MCP initialize response.
-func (s *Server) Instructions() string {
+func (s *Server) Instructions() string { return s.instructions(s.state()) }
+
+func (s *Server) instructions(st *state) string {
 	var b strings.Builder
 	// Each tool describes itself in tools/list; this only adds what spans
 	// the tools, so nothing here needs to change with read-only mode.
@@ -187,16 +299,16 @@ func (s *Server) Instructions() string {
 	b.WriteString("Obsidian adds [[wikilinks]], YAML frontmatter properties, #tags and ![[embeds]] to Markdown; ")
 	b.WriteString("resource vault://guide explains them and the Obsidian Bases expression language that search filters use: read it before writing notes or filters. ")
 	b.WriteString("Paths are full paths from the vault root, as read and search show them (Projects/Alpha.md).\n")
-	if s.instr != "" {
-		if data, err := fs.ReadFile(s.ix.Root().FS(), s.instr); err == nil {
-			fmt.Fprintf(&b, "\n# How this vault is kept (%s)\n\n", s.instr)
+	if st.instr != "" {
+		if data, err := fs.ReadFile(s.ix.Root().FS(), st.instr); err == nil {
+			fmt.Fprintf(&b, "\n# How this vault is kept (%s)\n\n", st.instr)
 			b.Write(data)
 			b.WriteString("\n")
 		}
 	}
-	if len(s.skill) > 0 {
+	if len(st.skill) > 0 {
 		b.WriteString("\n# Skills\n\nBefore doing one of these kinds of work, read the skill's resource (skill://<name>) and follow it. Each is also a prompt.\n")
-		for _, sk := range s.skill {
+		for _, sk := range st.skill {
 			fmt.Fprintf(&b, "- %s (%s) — %s\n", sk.Name, skillURI(sk.Name, ""), oneLine(sk.Description))
 		}
 	}
@@ -209,13 +321,19 @@ func oneLine(s string) string {
 
 // MCP builds the MCP server, with the write tools unless the config is
 // read-only.
+//
+// Over stdio a client keeps one session, which this server is built for:
+// tools, instructions and skills are those of the moment it starts. A
+// reloaded config still applies to the index (exclude, hide_from_search,
+// timezone) and so do the .obsidian/ settings.
 func (s *Server) MCP(version string) *mcp.Server {
-	return s.mcpServer(version, !s.cfg.ReadOnly)
+	st := s.state()
+	return s.mcpServer(st, version, !st.cfg.ReadOnly)
 }
 
-func (s *Server) mcpServer(version string, writeTools bool) *mcp.Server {
+func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "vaultmcp", Version: version}, &mcp.ServerOptions{
-		Instructions: s.Instructions(),
+		Instructions: s.instructions(st),
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -252,12 +370,12 @@ func (s *Server) mcpServer(version string, writeTools bool) *mcp.Server {
 		return textResource("vault://guide", guide), nil
 	})
 
-	if s.instr != "" {
+	if instr := st.instr; instr != "" {
 		srv.AddResource(&mcp.Resource{
 			URI: "vault://instructions", Name: "instructions", Title: "How this vault is kept",
-			Description: "The vault's own instructions for agents (" + s.instr + ").", MIMEType: "text/markdown",
+			Description: "The vault's own instructions for agents (" + instr + ").", MIMEType: "text/markdown",
 		}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-			data, err := fs.ReadFile(s.ix.Root().FS(), s.instr)
+			data, err := fs.ReadFile(s.ix.Root().FS(), instr)
 			if err != nil {
 				return nil, err
 			}
@@ -265,7 +383,7 @@ func (s *Server) mcpServer(version string, writeTools bool) *mcp.Server {
 		})
 	}
 
-	for _, sk := range s.skill {
+	for _, sk := range st.skill {
 		for _, f := range sk.Files {
 			uri := skillURI(sk.Name, f)
 			file := path.Join(sk.Dir, f)
@@ -357,7 +475,7 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 
 // read implements the read tool and tells what the path resolved to.
 func (s *Server) read(a ReadArgs) (string, readTarget, error) {
-	snap, err := s.ix.Snapshot()
+	snap, err := s.snapshot()
 	if err != nil {
 		return "", readTarget{}, err
 	}
@@ -460,7 +578,7 @@ func (s *Server) Search(req search.Request) (string, error) {
 
 // search implements the search tool and counts the notes that matched.
 func (s *Server) search(req search.Request) (string, int, error) {
-	snap, err := s.ix.Snapshot()
+	snap, err := s.snapshot()
 	if err != nil {
 		return "", 0, err
 	}

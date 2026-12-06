@@ -106,7 +106,7 @@ func (ix *Index) checkWritable(p string) error {
 	} else if c != p {
 		return fmt.Errorf("%s: path is not in NFC", p)
 	}
-	if ix.opts.Hidden(p) {
+	if ix.opts.Load().Hidden(p) {
 		return fmt.Errorf("%s: not accessible (hidden or excluded folder)", p)
 	}
 	return nil
@@ -244,7 +244,7 @@ func (ix *Index) MoveToTrash(p string) (string, error) {
 	if err := ix.checkWritable(p); err != nil {
 		return "", err
 	}
-	trash := ix.opts.Trash
+	trash := ix.opts.Load().Trash
 	if p == trash || strings.HasPrefix(p, trash+"/") {
 		return "", fmt.Errorf("%s is already in the trash", p)
 	}
