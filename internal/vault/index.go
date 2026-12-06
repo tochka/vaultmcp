@@ -31,6 +31,9 @@ type Options struct {
 	Types        map[string]string
 	// MaxAge is how old the index may get before a request triggers a re-scan.
 	MaxAge time.Duration
+	// LinkFormat is how new links are written when move rewrites them:
+	// "shortest" (default) or "absolute", from .obsidian/app.json.
+	LinkFormat string
 }
 
 // Index keeps an up-to-date Snapshot of the vault. Re-scanning only stats
@@ -41,6 +44,8 @@ type Index struct {
 	root    *os.Root
 	mu      sync.Mutex // serialises refreshes
 	current atomic.Pointer[Snapshot]
+	dirty   atomic.Bool     // the server changed files: re-scan on the next request
+	stale   map[string]bool // on-disk paths to re-read even if size and mtime match; guarded by mu
 }
 
 // Open opens the vault and builds the first snapshot.
@@ -75,7 +80,7 @@ func Open(opts Options) (*Index, error) {
 	for i, f := range opts.SearchHidden {
 		opts.SearchHidden[i] = strings.Trim(norm.NFC.String(f), "/")
 	}
-	ix := &Index{opts: opts, root: root}
+	ix := &Index{opts: opts, root: root, stale: map[string]bool{}}
 	if _, err := ix.Refresh(); err != nil {
 		return nil, err
 	}
@@ -93,7 +98,7 @@ func (ix *Index) Root() *os.Root { return ix.root }
 // than MaxAge.
 func (ix *Index) Snapshot() (*Snapshot, error) {
 	s := ix.current.Load()
-	if s != nil && time.Since(s.Built) < ix.opts.MaxAge {
+	if s != nil && !ix.dirty.Load() && time.Since(s.Built) < ix.opts.MaxAge {
 		return s, nil
 	}
 	return ix.Refresh()
@@ -128,6 +133,13 @@ func detectSettings(root *os.Root, o *Options) {
 		readJSON(".obsidian/types.json", &types)
 		o.Types = types.Types
 	}
+	if o.LinkFormat == "" {
+		var app struct {
+			NewLinkFormat string `json:"newLinkFormat"`
+		}
+		readJSON(".obsidian/app.json", &app)
+		o.LinkFormat = app.NewLinkFormat
+	}
 }
 
 // Hidden reports whether a vault-relative NFC path is never served: dot
@@ -150,9 +162,12 @@ func (o *Options) Hidden(p string) bool {
 func (ix *Index) Refresh() (*Snapshot, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
-	if s := ix.current.Load(); s != nil && time.Since(s.Built) < 200*time.Millisecond {
+	if s := ix.current.Load(); s != nil && !ix.dirty.Load() && time.Since(s.Built) < 200*time.Millisecond {
 		return s, nil
 	}
+	ix.dirty.Store(false)
+	stale := ix.stale
+	ix.stale = map[string]bool{}
 
 	prev := map[string]*Note{}
 	if s := ix.current.Load(); s != nil {
@@ -187,7 +202,7 @@ func (ix *Index) Refresh() (*Snapshot, error) {
 		if err != nil {
 			return nil
 		}
-		if old, ok := prev[real]; ok && old.Size == info.Size() && old.MTime.Equal(info.ModTime()) {
+		if old, ok := prev[real]; ok && !stale[real] && old.Size == info.Size() && old.MTime.Equal(info.ModTime()) {
 			notes = append(notes, old)
 			return nil
 		}
@@ -417,3 +432,10 @@ func CleanPath(p string) (string, error) {
 // foldKey normalises names for link resolution: NFC and case-insensitive,
 // like Obsidian. Unlike FoldText it keeps ё and е apart.
 func foldKey(s string) string { return strings.ToLower(norm.NFC.String(s)) }
+
+// Fresh re-scans the vault now and returns the new snapshot. Writes start
+// from it so that they see changes made in the last MaxAge.
+func (ix *Index) Fresh() (*Snapshot, error) {
+	ix.dirty.Store(true)
+	return ix.Refresh()
+}

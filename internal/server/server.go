@@ -6,11 +6,15 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -32,11 +36,46 @@ const (
 
 // Server holds the index and the vault-provided context.
 type Server struct {
-	cfg   *Config
-	ix    *vault.Index
-	now   func() time.Time
-	instr string // path of the instructions file, "" if none
-	skill []Skill
+	cfg    *Config
+	ix     *vault.Index
+	now    func() time.Time
+	instr  string // path of the instructions file, "" if none
+	skill  []Skill
+	wmu    sync.Mutex // serialises writes
+	log    *writeLog
+	closer io.Closer
+}
+
+// Close releases the write log.
+func (s *Server) Close() error {
+	if s.closer != nil {
+		return s.closer.Close()
+	}
+	return nil
+}
+
+// SetLogOutput sends the write log to w (tests, the CLI).
+func (s *Server) SetLogOutput(w io.Writer) { s.log.w = w }
+
+// openWriteLog opens the write log for appending. It must lie outside the
+// vault: a log inside would be synced, searched and writable by agents.
+func openWriteLog(file, vaultDir string) (*os.File, error) {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.Abs(vaultDir)
+	if err != nil {
+		return nil, err
+	}
+	if rel, err := filepath.Rel(root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("write_log %s must be outside the vault", file)
+	}
+	f, err := os.OpenFile(abs, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("write_log: %w", err)
+	}
+	return f, nil
 }
 
 // Skill is a folder with SKILL.md.
@@ -57,7 +96,15 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, ix: ix, now: time.Now}
+	s := &Server{cfg: cfg, ix: ix, now: time.Now, log: &writeLog{w: os.Stderr}}
+	if cfg.WriteLog != "" && !cfg.ReadOnly {
+		f, err := openWriteLog(cfg.WriteLog, cfg.Vault)
+		if err != nil {
+			return nil, err
+		}
+		s.log.w = f
+		s.closer = f
+	}
 	fsys := ix.Root().FS()
 	for _, p := range cfg.Instructions {
 		if st, err := fs.Stat(fsys, p); err == nil && !st.IsDir() {
@@ -154,6 +201,10 @@ func (s *Server) Instructions() string {
 	b.WriteString("This server gives access to an Obsidian vault: Markdown notes, returned raw. ")
 	b.WriteString("Tools: read(path) for a note or file; search(text, where, regex, fields, sort, group_by) for everything else — ")
 	b.WriteString("text works like Obsidian search, `where` is an Obsidian Bases filter expression such as 'file.hasTag(\"project\") && status == \"done\"'. ")
+	if !s.cfg.ReadOnly {
+		b.WriteString("To change notes: edit(path, old, new) for changes, properties included; write(path, content) to create a file; ")
+		b.WriteString("move(from, to) to rename or move with links updated; delete(path) to move to the trash. ")
+	}
 	b.WriteString("Full reference: resource vault://guide.\n")
 	if s.instr != "" {
 		if data, err := fs.ReadFile(s.ix.Root().FS(), s.instr); err == nil {
@@ -198,6 +249,10 @@ func (s *Server) MCP(version string) *mcp.Server {
 			"The templates folder is skipped unless included. Expression reference: resource vault://guide.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.searchTool)
+
+	if !s.cfg.ReadOnly {
+		s.addWriteTools(srv)
+	}
 
 	srv.AddResource(&mcp.Resource{
 		URI: "vault://guide", Name: "guide", Title: "How to use this server",
@@ -336,7 +391,7 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		if !utf8.Valid(data) {
 			return "", fmt.Errorf("%s is a binary file", clean)
 		}
-		content, p = string(data), clean
+		content, p, etag = string(data), clean, vault.ETag(data)
 	}
 
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")

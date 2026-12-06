@@ -20,5 +20,12 @@ trash: .trash
 # Default: the templates folder from .obsidian settings plus the trash.
 hide_from_search: [Templates]
 
+# Leave out the write tools (edit, write, move, delete). Default: false.
+read_only: false
+
+# Append every change as a JSON line to this file. It must be outside the vault.
+# Default: standard error (the MCP client's log).
+# write_log: /var/log/vaultmcp/writes.jsonl
+
 # Time zone for today()/now() and dates without a zone. Default: the system zone.
 timezone: UTC

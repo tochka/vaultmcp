@@ -66,6 +66,13 @@ var (
 	allDigits  = regexp.MustCompile(`^[0-9]+$`)
 )
 
+// ETag identifies a version of a file's content. read returns it, and write
+// needs it to overwrite a file, so a change made since the read is not lost.
+func ETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 // FoldText lowercases and normalises text for case-insensitive substring search:
 // NFC, lower case, "ё" → "е".
 func FoldText(s string) string {
@@ -75,7 +82,6 @@ func FoldText(s string) string {
 
 func parseNote(p, real string, data []byte, size int64, mtime, ctime time.Time) *Note {
 	content := string(data)
-	sum := sha256.Sum256(data)
 	n := &Note{
 		Path:    p,
 		Real:    real,
@@ -84,7 +90,7 @@ func parseNote(p, real string, data []byte, size int64, mtime, ctime time.Time) 
 		Size:    size,
 		MTime:   mtime,
 		CTime:   ctime,
-		ETag:    hex.EncodeToString(sum[:])[:16],
+		ETag:    ETag(data),
 		Content: content,
 	}
 	n.Basename = strings.TrimSuffix(n.Name, path.Ext(n.Name))

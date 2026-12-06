@@ -99,10 +99,10 @@ Resulting `instructions`:
 |---|---|
 | `read(path, offset?, limit?)` | Raw text with line numbers + `etag`. `path` is a path or a note name as in `[[…]]` (`Home`). Long files are read in parts. |
 | `write(path, content, etag?)` | Create a note. Overwriting an existing one requires the `etag` from the last `read`. |
-| `edit(path, old, new, replace_all?)` | Replace a fragment, like Edit in Claude Code: `old` must occur exactly once. Frontmatter properties are edited the same way, and text is inserted under a heading (`old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`). |
+| `edit(path, old, new, replace_all?, etag?)` | Replace a fragment, like Edit in Claude Code: `old` must occur exactly once. Frontmatter properties are edited the same way, and text is inserted under a heading (`old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`). |
 | `search(...)` | The only search tool, see §6. Replaces list, grep, tags, properties, backlinks. |
 | `move(from, to)` | Rename and/or move **and rewrite links** in every note. `to` without a folder renames in place; with a folder it moves. |
-| `delete(path)` | Move to the configured `trash` (never erase). Returns the notes that linked to it — those links are now broken. |
+| `delete(path)` | Move to the configured `trash` (never erase), keeping the folder structure there (`.trash/Projects/Alpha.md`, then `Alpha 2.md`). Returns the notes that linked to it — those links are now broken. |
 
 Why so few:
 - Agents are trained on `Read`/`Write`/`Edit` — the same three verbs with the same semantics, nothing to learn.
@@ -226,7 +226,7 @@ What the server must provide: Protected Resource Metadata (RFC 9728, `401` with 
 ### Other rules
 - `.obsidian/`, `.git/`, any dot folder, paths outside the vault root and symlinks pointing outside are always closed.
 - **Concurrent edits:** `etag` on `write`; `edit` fails anyway when `old` is no longer found.
-- **Log** of every write, outside the vault: time, token, tool, path, size before/after.
+- **Log** of every write, outside the vault (`write_log`, JSON lines; stderr by default): time, client (token from stage 3), tool, path, size before/after.
 - `delete` only moves to `trash`; the API has no erase.
 
 ## 8. Language and packaging
@@ -276,6 +276,6 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 
 ## 11. Stages
 1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts.
-2. **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Trial run on a copy of a vault.
+2. ✅ **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Still to do: a trial run on a copy of a real vault.
 3. **HTTP server:** per-client tokens (scope, from), `token create/revoke` CLI, Docker image, HTTPS. Verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin.
 4. **OAuth 2.1** (external provider or built-in with GitHub sign-in) — when static tokens are not enough.
