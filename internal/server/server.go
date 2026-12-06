@@ -52,6 +52,7 @@ type Server struct {
 	wmu    sync.Mutex
 	log    *auditLog
 	closer io.Closer
+	vol    volume
 }
 
 // Close releases the audit log.

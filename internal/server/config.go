@@ -25,7 +25,8 @@ type Config struct {
 	HideFromSearch []string `yaml:"hide_from_search"`
 	Timezone       string   `yaml:"timezone"`
 	// ReadOnly leaves out the write tools (write, edit, move, delete).
-	ReadOnly bool `yaml:"read_only"`
+	ReadOnly   bool       `yaml:"read_only"`
+	WriteLimit WriteLimit `yaml:"write_limit"`
 	// AuditLog is a file outside the vault where every tool call (reads,
 	// searches and writes, refused ones too) is appended as a JSON line.
 	// Unset means standard error. It is opened at startup.

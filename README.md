@@ -115,7 +115,7 @@ Things read from the vault's `.obsidian/` folder, so you do not have to configur
 
 Nothing needs a restart when the vault changes, including when another program or container (Obsidian Sync, Syncthing, git) writes to it. Before a request, if the index is more than 2 seconds old, the server walks the vault, compares each note's size and mtime and re-reads only the notes that changed. Links, backlinks and tags are updated in the same pass. Because nothing depends on file-system notifications, this also works where they do not arrive: network shares (NFS, SMB), Docker Desktop bind mounts, and a vault shared between containers through a volume. The `.obsidian/` settings above, the instructions file and the skills folders are picked up the same way.
 
-The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `instructions`, `skills`, `trash` and `http.trusted_proxies` apply without a restart. `vault`, `http.listen` and `audit_log` (or `write_log`) take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
+The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `instructions`, `skills`, `trash`, `write_limit` and `http.trusted_proxies` apply without a restart. `vault`, `http.listen` and `audit_log` (or `write_log`) take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
 
 ## Remote mode
 
@@ -141,7 +141,16 @@ auth:
       hash: sha256:…
       scope: read                   # read | write
       from: [160.79.104.0/21]       # optional
+    - name: inbox-bot
+      hash: sha256:…
+      scope: write
+      write_paths: [Inbox]          # optional: folders a write token may change (token create -write-paths)
+write_limit:                        # per client, per hour; 0 means no limit
+  files_per_hour: 100               # new files (default 100)
+  bytes_per_hour: 52428800          # bytes written by write and edit (default 50 MiB)
 ```
+
+Write tokens are limited three ways. The instructions file (`AGENTS.md`/`CLAUDE.md` in the vault root) and the `skills` folders cannot be changed through the server at all: they are sent to every agent as instructions, so an edited one would be a prompt injection that persists for every later session; edit them by hand. `write_paths` keeps a token to some folders (moves need both ends inside them, and links in notes outside are left for you to fix). `write_limit` caps new files and bytes written per client per hour (a client may use its hour at once, then it refills gradually), so a runaway agent cannot fill the vault, and every synced device, with large files.
 
 The audit log (`audit_log`, formerly `write_log`, which still works) records every tool call as one JSON line, read-only mode included: the token name as `client`, the tool, `outcome` (`ok` or `refused`), and for `read` the requested and resolved path (or the folder listed), `offset`, `limit` and bytes returned; for `search` the `text`, `regex` and `where` (each cut to 200 characters), `group_by`, the number of notes matched and bytes returned; for the write tools the path and the sizes before and after. Note content and tokens are never logged. So you can tell which notes an agent read and what it searched for, which a reverse proxy's access log (`POST /mcp 200`) cannot show:
 
@@ -201,7 +210,7 @@ Over stdio the server is a local process, so only programs you start can use it.
 
 - Files are opened through Go's `os.Root`: nothing outside the vault folder can be read, symlinks included.
 - Dot folders (`.obsidian`, `.git`, `.trash`, …) and `exclude` folders cannot be read.
-- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every tool call, reads and searches included, is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what an agent saw and what to roll back from your sync history.
+- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. The instructions file and skills cannot be changed through the server; write tokens can be kept to folders (`write_paths`) and to a volume per hour (`write_limit`). Every tool call, reads and searches included, is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what an agent saw and what to roll back from your sync history.
 - Regex uses RE2 (no catastrophic backtracking). Filter expressions run in a small interpreter with a step limit; nothing is ever evaluated as code.
 - Tokens: 256 random bits, only the hash is stored, compared in constant time; a token can be limited to networks (`from`), and an address with 20 failed attempts in 10 minutes gets 429 for further wrong tokens, while a valid token from it is still served. A wrong token and a right token from the wrong network get the same answer.
 - The HTTP transport is stateless: no sessions to hijack, nothing lost on restart.

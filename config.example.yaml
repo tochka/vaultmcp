@@ -32,6 +32,13 @@ read_only: false
 # Default: standard error (the MCP client's log).
 # audit_log: /var/log/vaultmcp/audit.jsonl
 
+# Cap on what each client (token) may write per hour: new files created, and
+# bytes written by write and edit (the whole file each time). The whole hour can
+# be used at once; it then refills gradually. 0 means no limit.
+# write_limit:
+#   files_per_hour: 100        # default
+#   bytes_per_hour: 52428800   # default: 50 MiB
+
 # Time zone for today()/now() and dates without a zone. Default: the system zone.
 timezone: UTC
 
@@ -42,7 +49,7 @@ http:
   # Reverse proxies whose X-Forwarded-For is believed when checking a token's from list.
   trusted_proxies: [127.0.0.1]
 
-# One token per client, written by `vaultmcp -config this.yaml token create NAME [-scope write] [-from CIDR,...]`
+# One token per client, written by `vaultmcp -config this.yaml token create NAME [-scope write] [-from CIDR,...] [-write-paths FOLDER,...]`
 # and removed by `token revoke NAME`. Only the sha256 is stored; changes apply without a restart.
 auth:
   tokens: []
@@ -50,3 +57,7 @@ auth:
   #    hash: sha256:…
   #    scope: read            # read | write
   #    from: [160.79.104.0/21]
+  #  - name: inbox-bot
+  #    hash: sha256:…
+  #    scope: write
+  #    write_paths: [Inbox]   # folders this token may change; default: the whole vault

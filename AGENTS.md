@@ -46,7 +46,7 @@ Try a change against a real vault without an MCP client: `go run ./cmd/vaultmcp 
 
 - **English only** in code, comments, docs, commit messages and test names. Non-English text is fine as test data (the fixture deliberately has Cyrillic and NFD file names).
 - **Security first.** Every file access goes through the vault's `os.Root`; never build paths with `filepath.Join` on user input and open them directly. Dot folders and excluded folders must stay unreadable and unwritable. Writes go through `vault.Index` (atomic, etag-checked, logged); nothing is ever erased, `delete` moves to the trash. Regex is RE2 only. Expressions run in our interpreter with a step budget — never add anything like `eval`, shell-outs or network access.
-- **Few dependencies.** Prefer the standard library. Adding a module needs a clear reason.
+- **Reuse tested libraries.** Prefer a well-maintained, widely used module over writing the same thing ourselves; `govulncheck` and Dependabot watch them.
 - **Bases compatibility.** The filter language follows Obsidian Bases. Anything beyond Bases is an explicit extension and is listed as such in `internal/server/guide.md`. Unknown functions and methods are parse errors, not silent nulls.
 - **Keep `guide.md` in sync.** It is what agents read to use the server; any change to tools, parameters or the expression language updates it in the same change.
 - **Few tools.** New behaviour should be a `search` parameter or an expression function before it is a new tool. See DESIGN.md §5 for why.

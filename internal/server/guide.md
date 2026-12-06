@@ -29,6 +29,7 @@ Follow the conventions the vault already uses (look at similar notes) over these
   - a whole folder: `from: "Projects", to: "Archive/Projects"` moves everything in it and rewrites the links to every moved note. Refused when `to` exists or lies inside `from`, and for the trash and templates folders.
 - `delete(path)` — move to the vault's trash folder; nothing is erased. Lists the notes whose links to it are now broken.
 - Writes are refused when they would leave the frontmatter invalid YAML, and when the file changed since the `etag` you pass. When a write fails, `read` the note again and retry.
+- The vault's instructions file (`AGENTS.md`, `CLAUDE.md`) and the skills folders cannot be changed through the server: ask the user to edit them. A token may also be limited to some folders, and each client to a number of new files and bytes written per hour; the error says which limit was hit.
 - `search(...)` — the only search tool. Combine any of:
   - `text`: words like Obsidian search — case-insensitive substrings, all required, `"exact phrase"`, `-exclude`. `ё` = `е`. No stemming: search a stem (`встреч` finds встреча, встречи) and synonyms yourself.
   - `regex`: RE2, line by line, returns matching lines. `(?i)` for case-insensitive.
