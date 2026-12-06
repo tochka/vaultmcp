@@ -97,14 +97,21 @@ Resulting `instructions`:
 
 | Tool | What it does |
 |---|---|
-| `read(path, offset?, limit?)` | Raw text with line numbers + `etag`. `path` is a path or a note name as in `[[…]]` (`Home`). Long files are read in parts. |
+| `read(path, offset?, limit?)` | Raw text with line numbers + `etag`. `path` is a path or a note name as in `[[…]]` (`Home`). Long files are read in parts. A folder (or `""` for the vault root) is listed instead, see below. |
 | `write(path, content, etag?)` | Create a note. Overwriting an existing one requires the `etag` from the last `read`. |
 | `edit(path, old, new, replace_all?, etag?)` | Replace a fragment, like Edit in Claude Code: `old` must occur exactly once. Frontmatter properties are edited the same way, and text is inserted under a heading (`old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`). |
 | `search(...)` | The only search tool, see §6. Replaces list, grep, tags, properties, backlinks. |
-| `move(from, to)` | Rename and/or move **and rewrite links** in every note. Both are full paths from the vault root. |
+| `move(from, to)` | Rename and/or move a file or a whole folder **and rewrite links** in every note. Both are full paths from the vault root. |
 | `delete(path)` | Move to the configured `trash` (never erase), keeping the folder structure there (`.trash/Projects/Alpha.md`, then `Alpha 2.md`). Returns the notes that linked to it — those links are now broken. |
 
 Paths in the write tools are strict: the full path from the vault root with the extension (`Projects/Alpha.md`), no note names, no `.`/`..`/empty parts, no leading `/` or `\`. Nothing is fixed up, so what the agent sends is exactly the file that changes; `read` and `search` show paths in this form. (`os.Root` keeps every access inside the vault either way; strictness is about predictability.)
+
+**Folders** (planned, stage 2b). The agent should be able to explore a vault it knows nothing about without guessing `search` queries:
+- `read("")` lists the vault root, `read("Projects")` or `read("Projects/")` lists that folder: direct children only, one line each. Subfolders with the number of notes inside (recursively); files with their tags (frontmatter + inline). Paged with `offset`/`limit` in entries, like lines of a note.
+- Dot folders and `exclude` are left out, as everywhere. The templates folder and `trash` are listed and marked, so the agent knows they exist.
+- An exact folder path wins over a note name: when both `Projects/` and `Projects.md` exist, `read("Projects")` lists the folder and `read("Projects.md")` reads the note.
+- `move(from: "Projects", to: "Archive/Projects")` moves or renames a folder with everything in it and rewrites links to every moved note, the same way as for one note. Refused when `to` exists or lies inside `from`. One write-log entry per moved file. The folder itself moves with one rename; link rewrites in other notes are separate writes, as with a single note.
+- `delete` stays per file: deleting a folder is many deletions, and the agent should see each one.
 
 Why so few:
 - Agents are trained on `Read`/`Write`/`Edit` — the same three verbs with the same semantics, nothing to learn.
@@ -268,6 +275,15 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 - Evaluate a note's ```` ```base ```` block by name.
 - Subscriptions to note changes.
 - A per-token `allow` filter in the Bases language, limiting which notes a token can see (partial access).
+- **Parked (2026-12-06): note attributes in `read` and property edits.**
+  - `read(path, include: ["content", "properties", "headings", "links", "backlinks", "tags"])` — a fixed set of attributes instead of the whole note; path and `etag` always in the header. Content stays raw Markdown with line numbers (frontmatter included), never JSON, so `old` for `edit` can be copied exactly.
+  - `edit(path, properties: {status: "done", old_prop: null})` — set or remove frontmatter properties without `old`, keeping the order, comments and format of the other lines (`yaml.v3` nodes); links quoted by the server. The text form of `edit` stays.
+- From the Obsidian CLI comparison (2026-12-06), for the agent:
+  - the daily note's path and template from `.obsidian/daily-notes.json` (and Periodic Notes) in `instructions`;
+  - `OR` and parentheses in `text`, as in Obsidian search;
+  - guide recipes: open tasks (`regex: "^\\s*- \\[ \\]"`), orphans (`file.backlinks.isEmpty()`), unresolved links;
+  - `file.headings` in expressions;
+  - appending to the end of a note or a section without `old` (CLI `append heading=`), if agents keep stumbling on it.
 
 ## 10. Open questions
 1. **Data at rest:** the vault sits unencrypted on the server's disk; with end-to-end encrypted sync, the encryption password is on the server too.
@@ -279,5 +295,6 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 ## 11. Stages
 1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts.
 2. ✅ **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Still to do: a trial run on a copy of a real vault.
+   - 2b. **Folders:** `read` of a folder or the root, `move` of a whole folder (§5).
 3. **HTTP server:** per-client tokens (scope, from), `token create/revoke` CLI, Docker image, HTTPS. Verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin.
 4. **OAuth 2.1** (external provider or built-in with GitHub sign-in) — when static tokens are not enough.
