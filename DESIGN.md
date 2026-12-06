@@ -195,13 +195,13 @@ In memory: thousands of notes are indexed in about a second, no database. Per no
 
 ### v1: one token per client
 - A separate token per client (`claude-ai`, `managed-agents`, `devin`, `laptop`): if one leaks, revoke that one; the log shows who did what.
-- 256 random bits, shown once on creation (`vaultmcp token create claude-ai --scope read`); the config stores only the sha256; constant-time comparison; rate limit on failures.
+- 256 random bits, shown once on creation (`vaultmcp token create claude-ai --scope read`); the config stores only the sha256; constant-time comparison; failures counted per address.
 - Each token has a `scope` (`read`/`write`) and an optional `from` network list. For claude.ai connectors and Managed Agents `from: 160.79.104.0/21`: a stolen token does not work from elsewhere.
 - A token never lives in a repository: `.mcp.json` holds only `${OBSIDIAN_MCP_TOKEN}`. In cloud environments, environment variables are visible to everyone who uses the environment — prefer a network secret or a connector there.
 - **Brute force is not a concern.** 256 bits is 2^256 ≈ 10^77 values. Even at a trillion attempts per second (over a network it is thousands) it would take ~10^57 years. Rate limits and IP bans save resources; they do not protect the key. The real risk is a leaked token, not a guessed one.
 - Token prefix `vmcp_…`: easy to find in logs and repositories, and to mask in the server's own log.
-- `token create/revoke` edit the config file (comments kept, written atomically, checked before replacing). The server re-reads it when it changes (at most once a second), so a revoke takes effect without a restart. So does every other setting except `vault`, `http.listen` and `write_log`, which are read at start (a change is logged as needing a restart); instructions and skills are re-discovered as well. Each HTTP request is served by MCP servers built for the current config. If the file becomes invalid, the last valid settings stay in effect and every request is refused until it is fixed: a broken edit must not leave a revoked token working.
-- A wrong token and a right token from the wrong network get the same 401; the log tells them apart. Requests without a token are not counted as failures (that is how clients discover they need one); 20 failures in 10 minutes block an address for the rest of the window.
+- `token create/revoke` edit the config file (comments kept, written atomically, checked before replacing). The server re-reads it when it changes (at most once a second), so a revoke takes effect without a restart. So does every other setting except `vault`, `http.listen` and `audit_log` (or its old name `write_log`), which are read at start (a change is logged as needing a restart); instructions and skills are re-discovered as well. Each HTTP request is served by MCP servers built for the current config. If the file becomes invalid, the last valid settings stay in effect and every request is refused until it is fixed: a broken edit must not leave a revoked token working.
+- A wrong token and a right token from the wrong network get the same 401; the log tells them apart. The token is checked first: a valid token from an allowed address is always served, whatever the failure count of that address. Only failed checks are counted; requests without a token are not (that is how clients discover they need one). Once an address has 20 failures in 10 minutes, further wrong tokens from it get 429 for the rest of the window instead of 401. A limiter that blocked the address before checking the token would be a lockout tool: Anthropic's egress network is shared by every claude.ai user, so anyone could send 20 well-formed wrong tokens from it through their own connector and make the real agent get 429. The counter is bounded (10,000 addresses) so a flood from many addresses cannot grow it.
 - `from` is checked against the peer address, or, when the peer is a listed `trusted_proxies` entry (Caddy), against the first address in `X-Forwarded-For` counted from the right that is not a trusted proxy. Entries further left are written by the client and ignored.
 - A read token is served an MCP server without the write tools, and the write tools refuse a token without the write scope as a second line.
 - **Transport:** Streamable HTTP, stateless, with JSON responses. No session state to hijack or lose on restart, no long-lived streams, ordinary timeouts work. The server never sends anything unprompted, so it loses nothing.
@@ -212,9 +212,9 @@ A bug in our code should be a nuisance, not a disaster. From the outside in:
 | Layer | What it does | Battle-tested by |
 |---|---|---|
 | 1. Address filter | The provider's firewall (in front of the VM) or `nftables` on the host: port 443 is open only to listed networks — Anthropic (`160.79.104.0/21`), your own networks, Devin (if its addresses are fixed). The rest of the internet cannot even connect. This narrows exposure; it is not authentication: every client of a listed network can reach the port | provider firewall / Linux kernel |
-| 2. TLS and a token-shaped header before our code | Caddy gets a Let's Encrypt certificate and passes on only `/mcp` requests whose `Authorization` has the shape of a token (`Bearer vmcp_` + 43 characters); everything else gets 401 or 404 and our process never sees it. Body size limits and timeouts live there too. The token itself is checked by the first, small layer of our process (hash lookup, `from`, rate limit), before any MCP code | Caddy |
-| 3. Our process in a cage | A static binary in a `scratch` image: no shell, no files but the binary; non-root; **the container's system files** read-only (the binary cannot be replaced, no tools can be installed), **the vault folder** read-write — that is its job; `cap_drop: ALL`, `no-new-privileges`; **no outbound network** (the server needs none); memory and CPU limits | Docker / kernel |
-| 4. Rollback | Not the server's job: the sync system's version history (Obsidian Sync, git, Syncthing versioning). The server only keeps a write log that shows what to roll back and when | Obsidian Sync / git |
+| 2. TLS and a token-shaped header before our code | Caddy gets a Let's Encrypt certificate and passes on only `/mcp` requests whose `Authorization` has the shape of a token (`Bearer vmcp_` + 43 characters); everything else gets 401 or 404 and our process never sees it. Body size limits and timeouts live there too. The token itself is checked by the first, small layer of our process (hash lookup, `from`, failure counter), before any MCP code | Caddy |
+| 3. Our process in a cage | A static binary in a `scratch` image: no shell, no files but the binary; non-root; **the container's system files** read-only (the binary cannot be replaced, no tools can be installed), **the vault folder** read-write — that is its job; `cap_drop: ALL`, `no-new-privileges`; **no outbound network** (the server needs none); memory and CPU limits; the only other writable path is `/log`, where the audit log is appended | Docker / kernel |
+| 4. Rollback | Not the server's job: the sync system's version history (Obsidian Sync, git, Syncthing versioning). The server only keeps an audit log that shows what to roll back and when | Obsidian Sync / git |
 
 Your own devices need not go through the internet at all: the server can listen on a second address in a Tailscale/WireGuard network that only your machines reach.
 
@@ -237,14 +237,14 @@ What the server must provide: Protected Resource Metadata (RFC 9728, `401` with 
 - OAuth's advantage: tokens live for an hour, are revoked centrally, and no secret is copied by hand.
 
 ### What authentication does not cover
-- **Prompt injection.** An agent with write access that has read a malicious page or email can rewrite or delete notes, and with internet access it can exfiltrate the vault. Hence: `read` by default, `write` only for clients that need it; `delete` only to `trash`; a write log; rollback from the sync history.
+- **Prompt injection.** An agent with write access that has read a malicious page or email can rewrite or delete notes, and with internet access it can exfiltrate the vault. Hence: `read` by default, `write` only for clients that need it; `delete` only to `trash`; an audit log of every call; rollback from the sync history.
 - **Data on the server.** The vault sits on the server's disk unencrypted; everything the agent reads goes to the model provider.
 - **A token on a shared machine.** Anyone who can log in to a machine that holds a token can read the token, and with it the whole vault through MCP. That is still better than a copy of the vault on that disk (the token is revoked with one command, every access is logged, no files on disk), but it is not isolation. Mitigate with a read-only token where writes are not needed, and short-lived OAuth tokens (v2) instead of permanent ones.
 
 ### Other rules
 - `.obsidian/`, `.git/`, any dot folder, paths outside the vault root and symlinks pointing outside are always closed.
 - **Concurrent edits:** `etag` on `write`; `edit` fails anyway when `old` is no longer found.
-- **Log** of every write, outside the vault (`write_log`, JSON lines; stderr by default): time, client (token from stage 3), tool, path, size before/after.
+- **Audit log** of every tool call, outside the vault (`audit_log`, old name `write_log`; JSON lines; stderr by default; mode 0600; read-only mode included): time, client (the token name, or the client's own name over stdio), tool, outcome (`ok`/`refused`); for `read` the requested and resolved path or folder, offset, limit, bytes returned; for `search` text, regex and where (each cut to 200 characters), group_by, notes matched, bytes returned; for writes the path and size before/after. Never note content, never a token. A reverse proxy's access log shows only `POST /mcp`, so without this nobody could tell what an agent read.
 - `delete` only moves to `trash`; the API has no erase.
 
 ## 8. Language and packaging
@@ -303,7 +303,7 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 
 ## 11. Stages
 1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts.
-2. ✅ **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Still to do: a trial run on a copy of a real vault.
+2. ✅ **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log (now the audit log of every call). Still to do: a trial run on a copy of a real vault.
    - 2b. ✅ **Folders:** `read` of a folder or the root, `move` of a whole folder (§5).
 3. ✅ **HTTP server:** per-client tokens (scope, from), `token create/revoke/list` CLI, config reload, Docker image, Caddy for HTTPS (`deploy/`). Still to do by hand on a deployed server: verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin (open question 4).
 4. **OAuth 2.1** (external provider or built-in with GitHub sign-in) — when static tokens are not enough.

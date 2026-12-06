@@ -1,7 +1,7 @@
 # vaultmcp config for deploy/compose.yaml. Paths are inside the container.
 
 vault: /vault
-write_log: /log/writes.jsonl
+audit_log: /log/audit.jsonl
 timezone: UTC
 
 http:

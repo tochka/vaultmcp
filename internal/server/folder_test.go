@@ -89,7 +89,7 @@ func TestMoveFolder(t *testing.T) {
 	cs, dir := connectVault(t, func(c *server.Config) {
 		c.Trash = "Trash"
 		c.Exclude = []string{"Daily/Private"}
-		c.WriteLog = logFile
+		c.AuditLog = logFile
 	})
 	runSteps(t, cs, dir, []step{
 		{name: "a renamed folder takes all its files and links to its notes are rewritten",
@@ -135,9 +135,9 @@ func TestMoveFolder(t *testing.T) {
 	}
 	log := string(data)
 	for _, c := range []struct{ name, want string }{
-		{"each moved file has its own log entry", `"tool":"move","path":"Projects/Ёжик.md","to":"Work/Ёжик.md","note":"folder Projects → Work"}`},
-		{"the link rewrite in another note is logged as a change", `"tool":"move","path":"Home.md","bytes_before":`},
-		{"a refused folder move is logged as a warning", `"level":"WARN","msg":"refused","client":"test","tool":"move","error":"Archive/Inner lies inside Archive`},
+		{"each moved file has its own log entry", `"tool":"move","outcome":"ok","path":"Projects/Ёжик.md","to":"Work/Ёжик.md","note":"folder Projects → Work"}`},
+		{"the link rewrite in another note is logged as a change", `"tool":"move","outcome":"ok","path":"Home.md","bytes_before":`},
+		{"a refused folder move is logged as a warning", `"level":"WARN","msg":"refused","client":"test","tool":"move","outcome":"refused","error":"Archive/Inner lies inside Archive`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if !strings.Contains(log, c.want) {

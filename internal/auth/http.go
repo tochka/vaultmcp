@@ -59,9 +59,11 @@ func (p Proxies) trusted(ip netip.Addr) bool {
 	return false
 }
 
-// Limiter blocks an address after too many failed attempts within a window.
-// It saves resources and keeps logs readable; it does not protect a 256-bit
-// token, which cannot be guessed anyway.
+// Limiter counts failed token checks per address within a window. Once an
+// address has used up its failures, further wrong tokens from it get 429
+// instead of a check; a valid token is still served. It saves resources and
+// keeps logs readable; it does not protect a 256-bit token, which cannot be
+// guessed anyway.
 type Limiter struct {
 	Max    int           // failures allowed per window
 	Window time.Duration // how long failures are remembered
@@ -135,14 +137,22 @@ type Middleware struct {
 
 type requestKey struct{}
 
-type requestInfo struct {
-	ip  netip.Addr
-	set *Set
+// verdict is the outcome of the token check, made before the SDK's
+// middleware runs and handed to it through the request context.
+type verdict struct {
+	info *sdkauth.TokenInfo // nil: refused
 }
 
 // Wrap returns next behind the token check. A verified request carries the
 // SDK's TokenInfo (CallToolRequest.Extra.TokenInfo in tool handlers): UserID
 // is the token name, Scopes are read, plus write for write tokens.
+//
+// The token is checked first: a valid token from an allowed address is
+// served whatever the failure count of that address. Only failed checks are
+// counted, and only a failed check from an address over the limit gets 429.
+// Anthropic's egress network is shared by every claude.ai user, so a
+// limiter that ran first would let anyone lock out the real client by
+// sending wrong tokens from there.
 func (m *Middleware) Wrap(next http.Handler) http.Handler {
 	// The SDK's middleware parses the header, answers 401 with
 	// WWW-Authenticate and stores TokenInfo where the SDK reads it.
@@ -154,24 +164,43 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if m.Limiter != nil && m.Limiter.Blocked(ip) {
-			w.Header().Set("Retry-After", "60")
-			http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
-			return
-		}
 		set, err := m.Tokens()
 		if err != nil {
 			m.Log.Error("refused: tokens unavailable", "error", err)
 			http.Error(w, "server misconfigured", http.StatusServiceUnavailable)
 			return
 		}
-		if _, ok := bearer(r); !ok {
-			// RFC 6750 §3: a 401 names the scheme. The SDK's middleware adds
-			// the header only when it has parameters to put in it.
+		token, ok := bearer(r)
+		if !ok {
+			// A request without a token is a client discovering that it
+			// needs one, not a failure. RFC 6750 §3: a 401 names the scheme;
+			// the SDK's middleware adds the header only when it has
+			// parameters to put in it.
 			w.Header().Set("WWW-Authenticate", `Bearer realm="vaultmcp"`)
+			checked.ServeHTTP(w, r)
+			return
 		}
-		ctx := context.WithValue(r.Context(), requestKey{}, requestInfo{ip: ip, set: set})
-		checked.ServeHTTP(w, r.WithContext(ctx))
+		var v verdict
+		c, err := set.Verify(token, ip)
+		if err == nil {
+			v.info = &sdkauth.TokenInfo{UserID: c.Name, Scopes: []string{ScopeRead}}
+			if c.Write {
+				v.info.Scopes = append(v.info.Scopes, ScopeWrite)
+			}
+		} else {
+			if m.Limiter != nil {
+				if m.Limiter.Blocked(ip) {
+					w.Header().Set("Retry-After", "60")
+					http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
+					return
+				}
+				m.Limiter.Fail(ip)
+			}
+			// Never log the token itself. The client gets the same answer
+			// either way, so it cannot tell a wrong token from a wrong network.
+			m.Log.Warn("refused", "reason", err.Error(), "client", c.Name, "ip", ip.String())
+		}
+		checked.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, v)))
 	})
 }
 
@@ -183,29 +212,18 @@ func bearer(r *http.Request) (string, bool) {
 	return f[1], true
 }
 
-// verify is called only for requests that carry a bearer token; a request
-// without one is a client discovering that it needs a token and is not
-// counted as a failure.
-func (m *Middleware) verify(ctx context.Context, token string, _ *http.Request) (*sdkauth.TokenInfo, error) {
-	ri, ok := ctx.Value(requestKey{}).(requestInfo)
+// verify hands the SDK's middleware the verdict Wrap reached. The SDK calls
+// it only for requests that carry a bearer token, with the same header
+// parsing as bearer.
+func (m *Middleware) verify(ctx context.Context, _ string, _ *http.Request) (*sdkauth.TokenInfo, error) {
+	v, ok := ctx.Value(requestKey{}).(verdict)
 	if !ok {
-		return nil, errors.New("token check without request info")
+		return nil, errors.New("token check without a verdict")
 	}
-	c, err := ri.set.Verify(token, ri.ip)
-	if err != nil {
-		if m.Limiter != nil {
-			m.Limiter.Fail(ri.ip)
-		}
-		// Never log the token itself. The client gets the same answer either
-		// way, so it cannot tell a wrong token from a wrong network.
-		m.Log.Warn("refused", "reason", err.Error(), "client", c.Name, "ip", ri.ip.String())
+	if v.info == nil {
 		return nil, sdkauth.ErrInvalidToken
 	}
-	info := &sdkauth.TokenInfo{UserID: c.Name, Scopes: []string{ScopeRead}}
-	if c.Write {
-		info.Scopes = append(info.Scopes, ScopeWrite)
-	}
-	return info, nil
+	return v.info, nil
 }
 
 // HasWrite reports whether info allows writes. No info (stdio) allows them:

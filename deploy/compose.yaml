@@ -39,7 +39,7 @@ services:
       # a single-file mount would keep showing the old one.
       - ./config:/config:ro
       - ${VAULT:?set VAULT to the vault folder on this host}:/vault
-      - ./log:/log # the write log (write_log in the config)
+      - ./log:/log # the audit log (audit_log in the config)
     # The cage (DESIGN.md §7): the image is read-only, no capabilities,
     # no privilege escalation, no network but the one to Caddy.
     read_only: true
