@@ -118,7 +118,7 @@ func (l *auditLog) refused(client, tool string, err error, attrs ...slog.Attr) {
 type readTarget struct {
 	path   string // the file read, or the folder listed
 	folder bool
-	image  *mcp.ImageContent // sent with the text when the file is a picture
+	images []*mcp.ImageContent // sent after the text: the picture, or those of a PDF
 }
 
 func (l *auditLog) read(client string, a ReadArgs, t readTarget, bytes int, err error) {

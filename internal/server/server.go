@@ -342,7 +342,7 @@ func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Serv
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
 			"Use offset and limit (in lines) for long files. " +
-			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; a PDF as the text of its pages (offset and limit then count pages); other binary files only as their type and size. " +
+			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; a PDF as the text of its pages with the pictures in them (offset and limit then count pages); other binary files only as their type and size. " +
 			"A folder path (Projects or Projects/) lists the folder instead, and \"\" lists the vault root: " +
 			"subfolders with the number of notes inside, files with their tags; offset and limit then count entries.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
@@ -462,16 +462,16 @@ func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArg
 	client, _ := callClient(req)
 	text, target, err := s.read(a)
 	n := len(text)
-	if target.image != nil {
-		n += len(target.image.Data)
+	for _, img := range target.images {
+		n += len(img.Data)
 	}
 	s.log.read(client, a, target, n, err)
 	if err != nil {
 		return nil, nil, err
 	}
 	res := textResult(text)
-	if target.image != nil {
-		res.Content = append(res.Content, target.image)
+	for _, img := range target.images {
+		res.Content = append(res.Content, img)
 	}
 	return res, nil, nil
 }
@@ -520,8 +520,8 @@ func readFile(snap *vault.Snapshot, a ReadArgs) (string, readTarget, error) {
 			return "", readTarget{}, fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
 		}
 		if !utf8.Valid(data) {
-			text, img, err := readBinary(clean, data, a)
-			return text, readTarget{path: clean, image: img}, err
+			text, imgs, err := readBinary(clean, data, a)
+			return text, readTarget{path: clean, images: imgs}, err
 		}
 		content, p, etag = string(data), clean, vault.ETag(data)
 	}

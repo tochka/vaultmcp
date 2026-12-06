@@ -45,20 +45,22 @@ func fileType(name string, data []byte) string {
 }
 
 // readBinary answers read for a file that is not text: an image for the
-// formats the model can see, the text of a PDF, otherwise a description of
-// the file.
-func readBinary(p string, data []byte, a ReadArgs) (string, *mcp.ImageContent, error) {
+// formats the model can see, the text and pictures of a PDF, otherwise a
+// description of the file.
+func readBinary(p string, data []byte, a ReadArgs) (string, []*mcp.ImageContent, error) {
 	typ := fileType(p, data)
 	header := fmt.Sprintf("%s · %s · %s", p, typ, humanSize(len(data)))
 	if typ == "application/pdf" {
-		text, err := readPDF(p, header, data, a)
-		return text, nil, err
+		return readPDF(p, header, data, a)
 	}
 	if !imageTypes[typ] {
 		return header + "\nA binary file: read returns only its type and size.\n", nil, nil
 	}
 	text, img := readImage(header, typ, data)
-	return text, img, nil
+	if img == nil {
+		return text, nil, nil
+	}
+	return text, []*mcp.ImageContent{img}, nil
 }
 
 func readImage(header, typ string, data []byte) (string, *mcp.ImageContent) {
@@ -67,24 +69,36 @@ func readImage(header, typ string, data []byte) (string, *mcp.ImageContent) {
 		return header + fmt.Sprintf("\nCannot be decoded: %v\n", err), nil
 	}
 	header += fmt.Sprintf(" · %d×%d", cfg.Width, cfg.Height)
+	img, note, err := fitImage(typ, data, cfg, imageMaxBytes)
+	if err != nil {
+		return header + fmt.Sprintf("\nCannot be returned: %v\n", err), nil
+	}
+	if note != "" {
+		header += "\nReturned as " + note + "."
+	}
+	return header + "\n", img
+}
+
+// fitImage returns the image as the client accepts it, in at most maxBytes,
+// and a note on how it was changed ("" when it goes as it is).
+func fitImage(typ string, data []byte, cfg image.Config, maxBytes int) (*mcp.ImageContent, string, error) {
 	// A JPEG with EXIF is always re-encoded: cameras store the rotation in
 	// EXIF rather than in the pixels, and the client may ignore it. This also
 	// keeps the photo's GPS position and camera details out of the answer.
 	exif := typ == "image/jpeg" && bytes.Contains(data[:min(len(data), 64<<10)], []byte("Exif\x00\x00"))
-	if len(data) <= imageMaxBytes && max(cfg.Width, cfg.Height) <= imageMaxSide && !exif {
-		return header + "\n", &mcp.ImageContent{Data: data, MIMEType: typ}
+	if len(data) <= maxBytes && max(cfg.Width, cfg.Height) <= imageMaxSide && !exif {
+		return &mcp.ImageContent{Data: data, MIMEType: typ}, "", nil
 	}
-	out, w, h, err := shrink(data)
+	out, w, h, err := shrink(data, maxBytes)
 	if err != nil {
-		return header + fmt.Sprintf("\nCannot be returned: %v\n", err), nil
+		return nil, "", err
 	}
-	return header + fmt.Sprintf("\nReturned as %d×%d JPEG, %s.\n", w, h, humanSize(len(out))),
-		&mcp.ImageContent{Data: out, MIMEType: "image/jpeg"}
+	return &mcp.ImageContent{Data: out, MIMEType: "image/jpeg"}, fmt.Sprintf("%d×%d JPEG, %s", w, h, humanSize(len(out))), nil
 }
 
 // shrink decodes an image, turns it upright and re-encodes it as a JPEG of
-// at most imageMaxSide and imageMaxBytes, lowering the size until it fits.
-func shrink(data []byte) ([]byte, int, int, error) {
+// at most imageMaxSide and maxBytes, lowering the size until it fits.
+func shrink(data []byte, maxBytes int) ([]byte, int, int, error) {
 	src, err := imaging.Decode(bytes.NewReader(data), imaging.AutoOrientation(true))
 	if err != nil {
 		return nil, 0, 0, err
@@ -103,8 +117,11 @@ func shrink(data []byte) ([]byte, int, int, error) {
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
 			return nil, 0, 0, err
 		}
-		if buf.Len() <= imageMaxBytes || side < 256 {
+		if buf.Len() <= maxBytes {
 			return buf.Bytes(), img.Bounds().Dx(), img.Bounds().Dy(), nil
+		}
+		if side < 128 {
+			return nil, 0, 0, fmt.Errorf("does not fit in %s", humanSize(maxBytes))
 		}
 		side = side * 3 / 4
 	}

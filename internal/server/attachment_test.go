@@ -24,6 +24,7 @@ func TestReadAttachment(t *testing.T) {
 		file     string
 		data     []byte
 		args     map[string]any // read arguments besides path
+		images   int            // pictures expected after the text, when more than one or from a PDF
 		wantText []string
 		denyText []string
 		wantErr  string
@@ -87,9 +88,18 @@ func TestReadAttachment(t *testing.T) {
 		{name: "an offset past the last page is an error",
 			file: "Files/long.pdf", data: testdata(t, "long.pdf"), args: map[string]any{"offset": 26},
 			wantErr: "Files/long.pdf has 25 pages, offset 26 is past the end"},
-		{name: "a PDF of scanned images says it has no text layer",
-			file: "Files/scan.pdf", data: testdata(t, "scan.pdf"),
-			wantText: []string{"pages 1–1 of 1", "no text layer"}},
+		{name: "a PDF marks its pictures in the text and returns them, each once",
+			file: "Files/images.pdf", data: testdata(t, "images.pdf"), images: 2,
+			wantText: []string{"--- page 1\nСхема ниже\n[image 300×200: picture 1 below]\n[image 80×40: picture 2 below]\n",
+				"--- page 2\nТа же схема\n[image 300×200, the same as on page 1]\n"},
+			denyText: []string{"8×8"}},
+		{name: "a scanned PDF says it has no text layer and returns at most 8 pictures",
+			file: "Files/scan.pdf", data: testdata(t, "scan.pdf"), images: 8,
+			wantText: []string{"pages 1–10 of 10\nThese pages have no text layer", "--- page 8\n[image 67×40: picture 8 below]\n",
+				"--- page 9\n[image 68×40: not returned, this answer is full: read with offset 9 and limit 1]\n"}},
+		{name: "offset reaches the pictures of later pages",
+			file: "Files/scan.pdf", data: testdata(t, "scan.pdf"), args: map[string]any{"offset": 10}, images: 1,
+			wantText: []string{"pages 10–10 of 10\n", "--- page 10\n[image 69×40: picture 1 below]\n"}},
 		{name: "a broken PDF says the text cannot be extracted",
 			file: "Files/broken.pdf", data: []byte("%PDF-1.7\n\xe2\xe3\xcf\xd3\n1 0 obj\n"),
 			wantText: []string{"Files/broken.pdf · application/pdf · 22 B", "Cannot extract text"}},
@@ -133,14 +143,20 @@ func TestReadAttachment(t *testing.T) {
 					t.Errorf("text has %q:\n%s", d, text)
 				}
 			}
-			if c.wantMIME == "" {
-				if len(res.Content) != 1 {
-					t.Errorf("want text only, got %d items", len(res.Content))
-				}
-				return
+			want := c.images
+			if c.wantMIME != "" {
+				want = 1
 			}
-			if len(res.Content) != 2 {
-				t.Fatalf("want text and image, got %d items", len(res.Content))
+			if len(res.Content) != 1+want {
+				t.Fatalf("want text and %d images, got %d items", want, len(res.Content))
+			}
+			for _, item := range res.Content[1:] {
+				if _, ok := item.(*mcp.ImageContent); !ok {
+					t.Errorf("want an image, got %T", item)
+				}
+			}
+			if c.wantMIME == "" {
+				return
 			}
 			img := res.Content[1].(*mcp.ImageContent)
 			if img.MIMEType != c.wantMIME {

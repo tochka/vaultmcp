@@ -16,7 +16,7 @@
 **Out of scope**
 - Anything tied to one vault: folder names, tags and statuses come only from the config or from `.obsidian/`.
 - Semantic search in v1 (see §9).
-- Attachments beyond images and PDF text: `read` returns other binaries only as their type and size.
+- Other attachments: `read` returns images, PDF text and the pictures in a PDF; other binaries only as their type and size. Pages drawn as vectors (charts, diagrams) are not rendered.
 - Sync. The server only sees a folder; how the vault gets there (Obsidian Headless, git, Syncthing) is a separate process and is not shipped with the server.
 
 ## 2. Prior art
