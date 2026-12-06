@@ -4,7 +4,7 @@
 # makes no outbound connections, so it needs no CA certificates.
 # See deploy/ for a compose file with Caddy in front.
 
-FROM golang:1.26 AS build
+FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
