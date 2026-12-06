@@ -128,3 +128,7 @@ go test ./...
 ```
 
 Guidance for coding agents and contributors is in [AGENTS.md](AGENTS.md).
+
+## License
+
+[0BSD](LICENSE): use, copy, change and redistribute the code for any purpose, with or without credit. No warranty.
