@@ -110,11 +110,11 @@ Resulting `instructions`:
 
 Paths in the write tools are strict: the full path from the vault root with the extension (`Projects/Alpha.md`), no note names, no `.`/`..`/empty parts, no leading `/` or `\`. Nothing is fixed up, so what the agent sends is exactly the file that changes; `read` and `search` show paths in this form. (`os.Root` keeps every access inside the vault either way; strictness is about predictability.)
 
-**Folders** (planned, stage 2b). The agent should be able to explore a vault it knows nothing about without guessing `search` queries:
-- `read("")` lists the vault root, `read("Projects")` or `read("Projects/")` lists that folder: direct children only, one line each. Subfolders with the number of notes inside (recursively); files with their tags (frontmatter + inline). Paged with `offset`/`limit` in entries, like lines of a note.
+**Folders** (stage 2b). The agent should be able to explore a vault it knows nothing about without guessing `search` queries:
+- `read("")` or `read("/")` lists the vault root, `read("Projects")` or `read("Projects/")` lists that folder: direct children only, one line each. Subfolders with the number of notes inside (recursively); files with their tags (frontmatter + inline). Paged with `offset`/`limit` in entries, like lines of a note, but without entry numbers: no tool takes one, and the header gives the range and the next offset. Paths have no leading `/`, so they match `file.path` in filters; `/` alone is the root.
 - Dot folders and `exclude` are left out, as everywhere. The templates folder and `trash` are listed and marked, so the agent knows they exist.
 - An exact folder path wins over a note name: when both `Projects/` and `Projects.md` exist, `read("Projects")` lists the folder and `read("Projects.md")` reads the note.
-- `move(from: "Projects", to: "Archive/Projects")` moves or renames a folder with everything in it and rewrites links to every moved note, the same way as for one note. Refused when `to` exists or lies inside `from`. One write-log entry per moved file. The folder itself moves with one rename; link rewrites in other notes are separate writes, as with a single note.
+- `move(from: "Projects", to: "Archive/Projects")` moves or renames a folder with everything in it and rewrites links to every moved note, the same way as for one note. Refused when `to` exists or lies inside `from`, and when `from` is or holds the trash, the templates folder or an excluded folder (excluded files must not change place). One write-log entry per moved file. The folder itself moves with one rename; link rewrites in other notes are separate writes, as with a single note.
 - `delete` stays per file: deleting a folder is many deletions, and the agent should see each one.
 
 Why so few:
@@ -304,6 +304,6 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 ## 11. Stages
 1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts.
 2. ✅ **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Still to do: a trial run on a copy of a real vault.
-   - 2b. **Folders:** `read` of a folder or the root, `move` of a whole folder (§5).
+   - 2b. ✅ **Folders:** `read` of a folder or the root, `move` of a whole folder (§5).
 3. ✅ **HTTP server:** per-client tokens (scope, from), `token create/revoke/list` CLI, config reload, Docker image, Caddy for HTTPS (`deploy/`). Still to do by hand on a deployed server: verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin (open question 4).
 4. **OAuth 2.1** (external provider or built-in with GitHub sign-in) — when static tokens are not enough.
