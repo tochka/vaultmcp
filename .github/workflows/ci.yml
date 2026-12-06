@@ -52,3 +52,16 @@ jobs:
           go-version: "1.26.x" # latest patch: govulncheck also checks the standard library
           check-latest: true
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t vaultmcp:ci .
+      - name: the image starts and refuses a config without tokens
+        run: |
+          mkdir -p /tmp/cfg /tmp/vault
+          printf 'vault: /vault\nhttp:\n  listen: [0.0.0.0:8080]\n' > /tmp/cfg/vaultmcp.yaml
+          out=$(docker run --rm -v /tmp/cfg:/config:ro -v /tmp/vault:/vault vaultmcp:ci 2>&1 || true)
+          echo "$out"
+          grep -q "has no tokens" <<<"$out"
