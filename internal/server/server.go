@@ -342,6 +342,7 @@ func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Serv
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
 			"Use offset and limit (in lines) for long files. " +
+			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; other binary files only as their type and size. " +
 			"A folder path (Projects or Projects/) lists the folder instead, and \"\" lists the vault root: " +
 			"subfolders with the number of notes inside, files with their tags; offset and limit then count entries.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
@@ -460,14 +461,22 @@ type ReadArgs struct {
 func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
 	client, _ := callClient(req)
 	text, target, err := s.read(a)
-	s.log.read(client, a, target, len(text), err)
+	n := len(text)
+	if target.image != nil {
+		n += len(target.image.Data)
+	}
+	s.log.read(client, a, target, n, err)
 	if err != nil {
 		return nil, nil, err
 	}
-	return textResult(text), nil, nil
+	res := textResult(text)
+	if target.image != nil {
+		res.Content = append(res.Content, target.image)
+	}
+	return res, nil, nil
 }
 
-// Read implements the read tool.
+// Read implements the read tool. For an image it returns only the text part.
 func (s *Server) Read(a ReadArgs) (string, error) {
 	text, _, err := s.read(a)
 	return text, err
@@ -482,11 +491,10 @@ func (s *Server) read(a ReadArgs) (string, readTarget, error) {
 		text, err := s.listFolder(snap, dir, a)
 		return text, readTarget{path: dir, folder: true}, err
 	}
-	text, p, err := readFile(snap, a)
-	return text, readTarget{path: p}, err
+	return readFile(snap, a)
 }
 
-func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
+func readFile(snap *vault.Snapshot, a ReadArgs) (string, readTarget, error) {
 	var content, p, etag string
 	cands := snap.Lookup(a.Path)
 	switch {
@@ -498,21 +506,22 @@ func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
 		for i, n := range cands {
 			paths[i] = n.Path
 		}
-		return "", "", fmt.Errorf("%q matches several notes, give the path: %s", a.Path, strings.Join(paths, ", "))
+		return "", readTarget{}, fmt.Errorf("%q matches several notes, give the path: %s", a.Path, strings.Join(paths, ", "))
 	default:
 		clean, err := vault.CleanPath(a.Path)
 		if err != nil {
-			return "", "", err
+			return "", readTarget{}, err
 		}
 		if snap.Opts.Hidden(clean) {
-			return "", clean, fmt.Errorf("%s: not accessible (hidden or excluded folder)", clean)
+			return "", readTarget{path: clean}, fmt.Errorf("%s: not accessible (hidden or excluded folder)", clean)
 		}
 		data, clean, err := snap.ReadFile(clean)
 		if err != nil {
-			return "", "", fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
+			return "", readTarget{}, fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
 		}
 		if !utf8.Valid(data) {
-			return "", clean, fmt.Errorf("%s is a binary file", clean)
+			text, img := readBinary(clean, data)
+			return text, readTarget{path: clean, image: img}, nil
 		}
 		content, p, etag = string(data), clean, vault.ETag(data)
 	}
@@ -527,7 +536,7 @@ func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
 		limit = readDefaultLines
 	}
 	if start > len(lines) && len(lines) > 0 {
-		return "", p, fmt.Errorf("%s has %d lines, offset %d is past the end", p, len(lines), start)
+		return "", readTarget{path: p}, fmt.Errorf("%s has %d lines, offset %d is past the end", p, len(lines), start)
 	}
 	end := min(len(lines), start-1+limit)
 
@@ -554,7 +563,7 @@ func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
 		}
 		header += fmt.Sprintf(" (%s: read again with offset %d)", hint, end+1)
 	}
-	return header + "\n" + body.String(), p, nil
+	return header + "\n" + body.String(), readTarget{path: p}, nil
 }
 
 func (s *Server) searchTool(_ context.Context, req *mcp.CallToolRequest, r search.Request) (*mcp.CallToolResult, any, error) {

@@ -151,7 +151,7 @@ func TestReadTool(t *testing.T) {
 	if !strings.Contains(out, "lines 9–10 of") || !strings.Contains(out, "offset 11") || strings.Count(out, "\n") != 3 {
 		t.Errorf("read with offset:\n%s", out)
 	}
-	for _, p := range []string{"../etc/passwd", ".obsidian/app.json", "Files/image.png", "Nope"} {
+	for _, p := range []string{"../etc/passwd", ".obsidian/app.json", "Nope"} {
 		out, isErr := call(t, cs, "read", map[string]any{"path": p})
 		if !isErr {
 			t.Errorf("read %s should fail, got:\n%s", p, out)

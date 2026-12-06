@@ -19,6 +19,7 @@ Follow the conventions the vault already uses (look at similar notes) over these
 
 ## Tools
 - `read(path)` — a note or file with line numbers and its etag. `path` is a vault path (`Folder/Note.md`) or a note name as written in `[[…]]` (`Note`). Long files: `offset` / `limit` in lines.
+- `read` of an attachment: PNG, JPEG, GIF and WebP come back as an image you can see, after a line with the path, type, size and dimensions; large images are scaled down (to 1568 px on the long side, about 700 KB) and turned upright. Other binary files (PDF, audio, archives) return only that line: their content is not available.
 - `read` of a folder lists it: `read("/")` or `read("")` for the vault root, `read("Projects")` for a folder. One entry per line, folders first: `Projects/Old/ · 3 notes` (notes inside, subfolders included), then files with their tags: `Projects/Alpha.md · #project`. `offset` / `limit` count entries (default 500). When a folder and a note share a name, `read("Daily")` lists the folder and `read("Daily.md")` reads the note. Use it to look around a vault you do not know; use `search` to find notes by content or properties.
 - `edit(path, old, new, replace_all?, etag?)` — replace text, like a code editor: `old` is copied exactly from `read` (without line numbers) and must occur once, or set `replace_all`. Use it for every change to an existing note:
   - set a property: `old: "status: active"`, `new: "status: done"`; add one: `old: "tags: [project]\n"`, `new: "tags: [project]\ndue: 2026-12-31\n"`; remove one: its line in `old`, empty `new`;
