@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -24,18 +23,68 @@ const maxBody = 16 << 20
 // Read tokens get a server without the write tools; so does every token
 // when the config is read-only.
 //
+// The config, the instructions and the skills are re-read while it runs
+// (see Server.Watch): each request is served by servers built for the
+// current state.
+//
 // The transport is stateless with plain JSON responses: no session state
 // to hijack or lose on restart, no long-lived streams, so ordinary timeouts
 // and proxies work. The server sends nothing unprompted, so it loses nothing.
 func (s *Server) HTTPHandler(version string, tokens func() (*auth.Set, error), logger *slog.Logger) (http.Handler, error) {
-	proxies, err := auth.ParseNetworks(s.cfg.HTTP.TrustedProxies)
+	limiter := auth.NewLimiter(20, 10*time.Minute) // kept across config reloads
+	var (
+		mu   sync.Mutex
+		last *httpGen
+	)
+	// current returns the servers and the token check for the current
+	// state, rebuilt when a config reload or a change in the vault (new
+	// skill, new instructions file) changes it.
+	current := func() (*httpGen, error) {
+		st := s.state()
+		mu.Lock()
+		defer mu.Unlock()
+		if last != nil && last.st == st {
+			return last, nil
+		}
+		g, err := s.newHTTPGen(st, version, tokens, limiter, logger)
+		if err != nil {
+			if last != nil {
+				logger.Error("config not applied", "error", err)
+				return last, nil
+			}
+			return nil, err
+		}
+		last = g
+		return g, nil
+	}
+	if _, err := current(); err != nil {
+		return nil, err
+	}
+	return http.MaxBytesHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g, err := current()
+		if err != nil { // only possible before the first build
+			http.Error(w, "server misconfigured", http.StatusServiceUnavailable)
+			return
+		}
+		g.handler.ServeHTTP(w, r)
+	}), maxBody), nil
+}
+
+// httpGen is what the HTTP mode serves for one state of the server.
+type httpGen struct {
+	st      *state
+	handler http.Handler
+}
+
+func (s *Server) newHTTPGen(st *state, version string, tokens func() (*auth.Set, error), limiter *auth.Limiter, logger *slog.Logger) (*httpGen, error) {
+	proxies, err := auth.ParseNetworks(st.cfg.HTTP.TrustedProxies)
 	if err != nil {
 		return nil, fmt.Errorf("http.trusted_proxies: %w", err)
 	}
-	read := s.mcpServer(version, false)
+	read := s.mcpServer(st, version, false)
 	write := read
-	if !s.cfg.ReadOnly {
-		write = s.mcpServer(version, true)
+	if !st.cfg.ReadOnly {
+		write = s.mcpServer(st, version, true)
 	}
 	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		// Never nil behind the middleware; nil gets the read server anyway.
@@ -54,61 +103,6 @@ func (s *Server) HTTPHandler(version string, tokens func() (*auth.Set, error), l
 	})
 	mux := http.NewServeMux()
 	mux.Handle(MCPPath, h)
-	m := &auth.Middleware{Tokens: tokens, Proxies: proxies, Limiter: auth.NewLimiter(20, 10*time.Minute), Log: logger}
-	return http.MaxBytesHandler(m.Wrap(mux), maxBody), nil
-}
-
-// TokenFile serves the tokens of a config file and re-reads it when it
-// changes (checked at most once a second), so that a token created or
-// revoked with the CLI takes effect without a restart. If the file becomes
-// invalid, every request is refused until it is fixed: a broken edit must
-// not leave a revoked token working.
-type TokenFile struct {
-	path string
-	now  func() time.Time
-
-	mu      sync.Mutex
-	checked time.Time
-	mtime   time.Time
-	size    int64
-	set     *auth.Set
-	err     error
-}
-
-// NewTokenFile loads the tokens of the config at path.
-func NewTokenFile(path string) (*TokenFile, error) {
-	t := &TokenFile{path: path, now: time.Now}
-	if _, err := t.Get(); err != nil {
-		return nil, err
-	}
-	return t, nil
-}
-
-// Get returns the current tokens.
-func (t *TokenFile) Get() (*auth.Set, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := t.now()
-	if t.set != nil || t.err != nil {
-		if now.Sub(t.checked) < time.Second {
-			return t.set, t.err
-		}
-	}
-	t.checked = now
-	st, err := os.Stat(t.path)
-	if err != nil {
-		t.set, t.err = nil, err
-		return nil, err
-	}
-	if (t.set != nil || t.err != nil) && st.ModTime().Equal(t.mtime) && st.Size() == t.size {
-		return t.set, t.err
-	}
-	t.mtime, t.size = st.ModTime(), st.Size()
-	cfg, err := LoadConfig(t.path)
-	if err != nil {
-		t.set, t.err = nil, err
-		return nil, err
-	}
-	t.set, t.err = auth.NewSet(cfg.Auth.Tokens)
-	return t.set, t.err
+	m := &auth.Middleware{Tokens: tokens, Proxies: proxies, Limiter: limiter, Log: logger}
+	return &httpGen{st: st, handler: m.Wrap(mux)}, nil
 }

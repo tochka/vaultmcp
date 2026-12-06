@@ -111,6 +111,12 @@ Things read from the vault's `.obsidian/` folder, so you do not have to configur
 - the templates folder (core Templates or Templater), hidden from search by default so templates do not show up as real notes;
 - the link format for new links (`newLinkFormat`), used when `move` rewrites a link that would no longer resolve.
 
+### Changes while it runs
+
+Nothing needs a restart when the vault changes, including when another program or container (Obsidian Sync, Syncthing, git) writes to it. Before a request, if the index is more than 2 seconds old, the server walks the vault, compares each note's size and mtime and re-reads only the notes that changed. Links, backlinks and tags are updated in the same pass. Because nothing depends on file-system notifications, this also works where they do not arrive: network shares (NFS, SMB), Docker Desktop bind mounts, and a vault shared between containers through a volume. The `.obsidian/` settings above, the instructions file and the skills folders are picked up the same way.
+
+The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `instructions`, `skills`, `trash` and `http.trusted_proxies` apply without a restart. `vault`, `http.listen` and `write_log` take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
+
 ## Remote mode
 
 Run the server where the vault is synced (a VPS, a home server) and connect from claude.ai, Claude Code, Managed Agents or Devin. Each client gets its own token: read or write, optionally accepted only from listed networks, revoked with one command.
@@ -123,7 +129,7 @@ vaultmcp -config vaultmcp.yaml token revoke laptop
 vaultmcp -config vaultmcp.yaml http                                           # serves https://…/mcp behind a proxy
 ```
 
-`token create` prints the token once (`vmcp_…`) and stores only its sha256 hash in the config. A running server re-reads the config within a second, so new and revoked tokens apply without a restart. Clients send the token as a header: `Authorization: Bearer vmcp_…`. A read token sees only `read` and `search`; the write log names the token behind every change.
+`token create` prints the token once (`vmcp_…`) and stores only its sha256 hash in the config. A running server re-reads the config within a second, so new and revoked tokens apply without a restart (see [Changes while it runs](#changes-while-it-runs)). Clients send the token as a header: `Authorization: Bearer vmcp_…`. A read token sees only `read` and `search`; the write log names the token behind every change.
 
 ```yaml
 http:

@@ -79,25 +79,24 @@ func startHTTP(t *testing.T, opts ...func(*server.Config)) *httpVault {
 		}
 		*tk.dst = token
 	}
-	cfg, err := server.LoadConfig(v.config)
+	cf, err := server.NewConfigFile(v.config, func(cfg *server.Config) {
+		cfg.Timezone = "UTC"
+		for _, o := range opts {
+			o(cfg)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Timezone = "UTC"
-	for _, o := range opts {
-		o(cfg)
-	}
+	cfg, _ := cf.Get()
 	srv, err := server.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv.Watch(cf)
 	srv.SetLogOutput(v.log)
 	t.Cleanup(func() { srv.Close() })
-	tokens, err := server.NewTokenFile(v.config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := srv.HTTPHandler("test", tokens.Get, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h, err := srv.HTTPHandler("test", cf.Tokens, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,6 +318,92 @@ func TestHTTPConfigChangesApplyWithoutRestart(t *testing.T) {
 			wait()
 			if r := post(t, v.url, *s.token, listTools, nil); r.status != s.wantStatus {
 				t.Fatalf("status %d, want %d: %s", r.status, s.wantStatus, r.body)
+			}
+		})
+	}
+}
+
+func TestHTTPSettingsApplyWithoutRestart(t *testing.T) {
+	v := startHTTP(t)
+	editConfig := func(edit func(string) string) func(t *testing.T) {
+		return func(t *testing.T) {
+			data, err := os.ReadFile(v.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(v.config, []byte(edit(string(data))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	appendLine := func(line string) func(*testing.T) {
+		return editConfig(func(s string) string { return s + line + "\n" })
+	}
+	dropLine := func(line string) func(*testing.T) {
+		return editConfig(func(s string) string { return strings.Replace(s, line+"\n", "", 1) })
+	}
+	writeFile := func(p, content string) func(*testing.T) {
+		return func(t *testing.T) {
+			full := filepath.Join(v.dir, p)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const (
+		listPrompts = `{"jsonrpc":"2.0","id":1,"method":"prompts/list"}`
+		initialize  = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+		searchAll   = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"where":"file.inFolder(\"Projects\")"}}}`
+	)
+	steps := []struct {
+		name     string
+		change   func(t *testing.T)
+		body     string
+		want     []string
+		dontWant []string
+	}{
+		{"before any change a write token sees the write tools", func(*testing.T) {},
+			listTools, []string{`"name":"write"`}, nil},
+		{"read_only set in the file hides the write tools", appendLine("read_only: true"),
+			listTools, []string{`"name":"read"`}, []string{`"name":"write"`}},
+		{"read_only removed from the file brings them back", dropLine("read_only: true"),
+			listTools, []string{`"name":"write"`}, nil},
+		{"a folder added to exclude disappears from search", appendLine("exclude: [Projects]"),
+			searchAll, nil, []string{"Alpha.md"}},
+		{"the folder removed from exclude is found again", dropLine("exclude: [Projects]"),
+			searchAll, []string{"Projects/Alpha.md"}, nil},
+		{"skills set in the file appear as prompts", appendLine("skills: [.agents/skills]"),
+			listPrompts, []string{`"name":"note-taking"`}, nil},
+		{"a skill created in the vault appears without a restart", writeFile(".agents/skills/review/SKILL.md", "---\ndescription: Weekly review.\n---\nReview.\n"),
+			listPrompts, []string{`"name":"review"`, "Weekly review."}, nil},
+		{"instructions switched to a file created in the vault", func(t *testing.T) {
+			writeFile("HOWTO.md", "Use the inbox.\n")(t)
+			appendLine("instructions: [HOWTO.md]")(t)
+		}, initialize, []string{"Use the inbox."}, []string{"Keep notes short."}},
+		{"a changed vault folder is kept until a restart", editConfig(func(s string) string {
+			return strings.Replace(s, "vault: "+v.dir, "vault: /nonexistent", 1)
+		}), searchAll, []string{"Projects/Alpha.md"}, nil},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			s.change(t)
+			time.Sleep(1100 * time.Millisecond) // the config is re-read at most once a second
+			r := post(t, v.url, v.write, s.body, nil)
+			if r.status != 200 {
+				t.Fatalf("status %d: %s", r.status, r.body)
+			}
+			for _, w := range s.want {
+				if !strings.Contains(r.body, w) {
+					t.Errorf("body lacks %q:\n%s", w, r.body)
+				}
+			}
+			for _, w := range s.dontWant {
+				if strings.Contains(r.body, w) {
+					t.Errorf("body has %q:\n%s", w, r.body)
+				}
 			}
 		})
 	}
