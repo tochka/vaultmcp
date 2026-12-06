@@ -143,10 +143,12 @@ auth:
 cd deploy
 echo "DOMAIN=mcp.example.com" > .env
 echo "VAULT=/srv/vault" >> .env
-docker compose build
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/config:/config" vaultmcp -config /config/vaultmcp.yaml token create claude-ai -from 160.79.104.0/21
+docker compose pull
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/config:/config" ghcr.io/tochka/vaultmcp -config /config/vaultmcp.yaml token create claude-ai -from 160.79.104.0/21
 docker compose up -d
 ```
+
+The image `ghcr.io/tochka/vaultmcp` is built by CI for `linux/amd64` and `linux/arm64`. `latest` follows `main`; to update only when you choose, pin a release (`VAULTMCP_TAG=1.2.3` in `.env`) or a commit (`VAULTMCP_TAG=sha-abc1234`). To build the image yourself: `docker build -t ghcr.io/tochka/vaultmcp ..` from `deploy/`.
 
 Open ports 80 and 443 only to the networks your clients use, in the provider's firewall or with nftables, so that the rest of the internet cannot even connect:
 

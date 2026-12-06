@@ -4,7 +4,12 @@
 #      networks your clients use (see the README, "Remote mode").
 #   2. Set DOMAIN and VAULT below (or in a .env file next to this one).
 #   3. Create a token: see the README. The server refuses to start without one.
-#   4. docker compose up -d --build
+#   4. docker compose up -d
+#
+# The image is ghcr.io/tochka/vaultmcp, built for amd64 and arm64 by CI.
+# :latest follows main; pin a version (:1.2.3) or a commit (:sha-abc1234) to
+# update only when you choose. To build from this checkout instead, replace
+# `image:` with `build: ..`.
 #
 # The vault is synced into VAULT by a separate process (Obsidian Headless,
 # git, Syncthing); vaultmcp knows nothing about it.
@@ -25,8 +30,7 @@ services:
     networks: [public, internal]
 
   vaultmcp:
-    build: ..
-    image: vaultmcp:latest
+    image: ghcr.io/tochka/vaultmcp:${VAULTMCP_TAG:-latest}
     restart: unless-stopped
     # The owner of the vault files on the host, so that writes keep it.
     user: "${VAULT_UID:-1000}:${VAULT_GID:-1000}"
