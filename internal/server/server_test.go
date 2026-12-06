@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,14 @@ import (
 	"github.com/tochka/vaultmcp/internal/testvault"
 )
 
-func connect(t *testing.T) *mcp.ClientSession {
+func connect(t *testing.T, opts ...func(*server.Config)) *mcp.ClientSession {
+	t.Helper()
+	cs, _ := connectVault(t, opts...)
+	return cs
+}
+
+// connectVault also returns the vault folder and captures the write log.
+func connectVault(t *testing.T, opts ...func(*server.Config)) (*mcp.ClientSession, string) {
 	t.Helper()
 	cfg, err := server.LoadConfig("")
 	if err != nil {
@@ -22,10 +30,17 @@ func connect(t *testing.T) *mcp.ClientSession {
 	cfg.Vault = testvault.Make(t)
 	cfg.Skills = []string{".agents/skills"}
 	cfg.Timezone = "UTC"
+	for _, o := range opts {
+		o(cfg)
+	}
 	srv, err := server.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if cfg.WriteLog == "" {
+		srv.SetLogOutput(io.Discard)
+	}
+	t.Cleanup(func() { srv.Close() })
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.MCP("test").Connect(ctx, st, nil); err != nil {
@@ -36,7 +51,7 @@ func connect(t *testing.T) *mcp.ClientSession {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return cs
+	return cs, cfg.Vault
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
@@ -61,7 +76,7 @@ func TestInstructionsAndPrimitives(t *testing.T) {
 	ctx := context.Background()
 
 	instr := cs.InitializeResult().Instructions
-	for _, want := range []string{"Bases filter", "Keep notes short.", "note-taking (skill://note-taking) — How to write notes."} {
+	for _, want := range []string{"Bases expression language", "vault://guide", "Keep notes short.", "note-taking (skill://note-taking) — How to write notes."} {
 		if !strings.Contains(instr, want) {
 			t.Errorf("instructions lack %q:\n%s", want, instr)
 		}
@@ -72,16 +87,21 @@ func TestInstructionsAndPrimitives(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
+	var searchTool *mcp.Tool
 	for _, tl := range tools.Tools {
 		names = append(names, tl.Name)
-		if tl.Annotations == nil || !tl.Annotations.ReadOnlyHint {
-			t.Errorf("%s is not marked read-only", tl.Name)
+		readOnly := tl.Name == "read" || tl.Name == "search"
+		if tl.Annotations == nil || tl.Annotations.ReadOnlyHint != readOnly {
+			t.Errorf("%s: read-only hint should be %v", tl.Name, readOnly)
+		}
+		if tl.Name == "search" {
+			searchTool = tl
 		}
 	}
-	if strings.Join(names, ",") != "read,search" {
+	if strings.Join(names, ",") != "delete,edit,move,read,search,write" {
 		t.Errorf("tools = %v", names)
 	}
-	schema, _ := json.Marshal(tools.Tools[1].InputSchema)
+	schema, _ := json.Marshal(searchTool.InputSchema)
 	var top map[string]any
 	_ = json.Unmarshal(schema, &top)
 	if !strings.Contains(string(schema), "Bases") || top["required"] != nil {

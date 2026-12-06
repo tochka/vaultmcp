@@ -22,6 +22,11 @@ type Config struct {
 	// Unset means the templates folder found in .obsidian/ and the trash.
 	HideFromSearch []string `yaml:"hide_from_search"`
 	Timezone       string   `yaml:"timezone"`
+	// ReadOnly leaves out the write tools (write, edit, move, delete).
+	ReadOnly bool `yaml:"read_only"`
+	// WriteLog is a file outside the vault where every write is appended as
+	// a JSON line. Unset means standard error.
+	WriteLog string `yaml:"write_log"`
 }
 
 // LoadConfig reads a YAML config; an empty path gives the defaults.

@@ -35,6 +35,7 @@ func main() {
 func run() error {
 	configPath := flag.String("config", "", "YAML config file")
 	vaultPath := flag.String("vault", "", "vault folder (overrides the config)")
+	readOnly := flag.Bool("read-only", false, "leave out the write tools (edit, write, move, delete)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: vaultmcp [-config file] [-vault dir] [serve | search JSON | read PATH | instructions | skills]\n")
 		flag.PrintDefaults()
@@ -48,6 +49,9 @@ func run() error {
 	if *vaultPath != "" {
 		cfg.Vault = *vaultPath
 	}
+	if *readOnly {
+		cfg.ReadOnly = true
+	}
 	if cfg.Vault == "" {
 		return fmt.Errorf("no vault: pass -vault or set vault in the config")
 	}
@@ -58,6 +62,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer srv.Close()
 
 	args := flag.Args()
 	cmd := "serve"

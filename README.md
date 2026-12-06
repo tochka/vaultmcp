@@ -5,9 +5,10 @@
 - **No Obsidian needed.** It reads the vault folder directly, so it works on a server while your laptop is off.
 - **Your vault explains itself.** On connect the agent gets your `AGENTS.md` (or `CLAUDE.md`) and the list of your skills, so it knows your folders, tags and habits without you repeating them.
 - **One search tool that does it all.** Text search works like Obsidian's search box. Filters use the same expression language as Obsidian [Bases](https://help.obsidian.md/bases), so a `filters:` block from a `.base` file can be pasted as is.
+- **Edits like code.** `edit` replaces an exact fragment, as coding agents already do; `move` rewrites links across the vault, as Obsidian does; `delete` only moves to the trash.
 - **Raw Markdown.** No rendering, no Canvas, no plugins. What the agent reads is what is on disk.
 
-> **Status: early.** Stage 1 is read-only over stdio. Writing (`write`, `edit`, `move`, `delete`) and a remote HTTPS mode with per-client tokens are next. See [DESIGN.md](DESIGN.md) for the plan.
+> **Status: early.** Stage 2: reading and writing over stdio. A remote HTTPS mode with per-client tokens is next. See [DESIGN.md](DESIGN.md) for the plan.
 
 ## Quick start
 
@@ -38,6 +39,10 @@ Then ask Claude something like *"find my active projects and what happened in th
 | **Instructions** | A short guide to the tools, then your vault's instructions file (`AGENTS.md` or `CLAUDE.md`) and a list of your skills. Clients such as Claude Code put this into the agent's context automatically. |
 | **`read`** | One note or text file with line numbers. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). |
 | **`search`** | Text, regex and Bases filters, with fields to show, sorting, grouping and limits. |
+| **`edit`** | Replace an exact fragment of a note: text, a frontmatter property, a new line under a heading. |
+| **`write`** | Create a note or file. Overwriting needs the `etag` from the last `read`, so a change made meanwhile is not lost. |
+| **`move`** | Rename or move a note and rewrite the links to it in every note. |
+| **`delete`** | Move a note to the trash folder; lists the notes whose links it breaks. |
 | **Skills** | Every folder with a `SKILL.md` becomes a resource (`skill://<name>`) and a prompt (a slash command in Claude Code). |
 | **Guide** | `vault://guide` — the full reference for search and the expression language. |
 
@@ -92,6 +97,9 @@ skills: [.agents/skills]               # folders with <skill>/SKILL.md
 exclude: [Private]                     # never indexed or readable
 hide_from_search: [Templates]          # searchable only when asked for
 timezone: Europe/London                # for today() and dates without a zone
+trash: .trash                          # where delete moves files
+read_only: false                       # true leaves out edit, write, move and delete
+write_log: /var/log/vaultmcp/writes.jsonl  # every change as a JSON line, outside the vault; default: stderr
 ```
 
 ```bash
@@ -100,7 +108,8 @@ vaultmcp -config config.yaml
 
 Things read from the vault's `.obsidian/` folder, so you do not have to configure them:
 - property types (`types.json`), so numbers and dates compare correctly;
-- the templates folder (core Templates or Templater), hidden from search by default so templates do not show up as real notes.
+- the templates folder (core Templates or Templater), hidden from search by default so templates do not show up as real notes;
+- the link format for new links (`newLinkFormat`), used when `move` rewrites a link that would no longer resolve.
 
 ## Writing instructions and skills for your vault
 
@@ -113,10 +122,11 @@ Skills are for repeated work — a weekly review, filing an inbox, closing a pro
 
 ## Security
 
-Stage 1 is a local process talking over stdio, so only programs you start can use it.
+The server is a local process talking over stdio, so only programs you start can use it. Run it with `-read-only` (or `read_only: true`) for agents that should not change notes.
 
 - Files are opened through Go's `os.Root`: nothing outside the vault folder can be read, symlinks included.
 - Dot folders (`.obsidian`, `.git`, `.trash`, …) and `exclude` folders cannot be read.
+- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every change is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what to roll back from your sync history.
 - Regex uses RE2 (no catastrophic backtracking). Filter expressions run in a small interpreter with a step limit; nothing is ever evaluated as code.
 
 The remote mode will add per-client tokens, a network allowlist, TLS through a reverse proxy and a locked-down container. [DESIGN.md §7](DESIGN.md#7-authentication-and-security) explains the threat model.
