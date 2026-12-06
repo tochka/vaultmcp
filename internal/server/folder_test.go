@@ -16,8 +16,8 @@ func TestReadFolder(t *testing.T) {
 			tool: "read", args: map[string]any{"path": ""},
 			want: []string{
 				"/ (vault root) · folder: 4 folders, 3 files · entries 1–7 of 7\n",
-				"     1\tDaily/ · 2 notes\n     2\tFiles/ · 0 notes\n     3\tProjects/ · 4 notes\n     4\tTemplates/ · 1 note · templates folder\n",
-				"     5\tAGENTS.md\n     6\tBad.md\n     7\tHome.md\n",
+				"Daily/ · 2 notes\nFiles/ · 0 notes\nProjects/ · 4 notes\nTemplates/ · 1 note · templates folder\n",
+				"AGENTS.md\nBad.md\nHome.md\n",
 			}},
 		{name: "a single slash lists the vault root too",
 			tool: "read", args: map[string]any{"path": "/"}, want: []string{"/ (vault root) · folder: 4 folders"}},
@@ -34,16 +34,16 @@ func TestReadFolder(t *testing.T) {
 			tool: "read", args: map[string]any{"path": "Projects"},
 			want: []string{
 				"Projects/ · folder: 0 folders, 4 files · entries 1–4 of 4\n",
-				"     1\tProjects/Alpha.md · #project #work/meeting\n",
-				"     4\tProjects/Ёжик.md\n",
+				"Projects/Alpha.md · #project #work/meeting\n",
+				"Projects/Ёжик.md\n",
 			}},
 		{name: "a trailing slash names the same folder",
 			tool: "read", args: map[string]any{"path": "Projects/"}, want: []string{"Projects/ · folder: 0 folders, 4 files"}},
 		{name: "files other than notes are listed without tags",
-			tool: "read", args: map[string]any{"path": "Files"}, want: []string{"     1\tFiles/image.png\n"}},
+			tool: "read", args: map[string]any{"path": "Files"}, want: []string{"Files/image.png\n"}},
 		{name: "offset and limit page through entries and say where to continue",
 			tool: "read", args: map[string]any{"path": "", "offset": 2, "limit": 2},
-			want: []string{"entries 2–3 of 7 (more entries follow: read again with offset 4)", "     2\tFiles/", "     3\tProjects/"},
+			want: []string{"entries 2–3 of 7 (more entries follow: read again with offset 4)", "Files/", "Projects/"},
 			check: func(t *testing.T, _, out string) {
 				if strings.Count(out, "\n") != 3 {
 					t.Errorf("want a header and 2 entries:\n%s", out)
@@ -55,7 +55,7 @@ func TestReadFolder(t *testing.T) {
 			tool: "write", args: map[string]any{"path": "Projects/Old/Deep/Delta.md", "content": "#old\n"}},
 		{name: "the parent shows the subfolder first with its recursive note count",
 			tool: "read", args: map[string]any{"path": "Projects"},
-			want: []string{"Projects/ · folder: 1 folder, 4 files", "     1\tProjects/Old/ · 1 note\n"}},
+			want: []string{"Projects/ · folder: 1 folder, 4 files", "Projects/Old/ · 1 note\n"}},
 		{name: "a note with the same name as a folder can exist",
 			tool: "write", args: map[string]any{"path": "Daily.md", "content": "the daily index\n"}},
 		{name: "the exact folder path wins over the same-named note",

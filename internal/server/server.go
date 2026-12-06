@@ -503,7 +503,7 @@ func (s *Server) listFolder(snap *vault.Snapshot, dir string, a ReadArgs) (strin
 		case len(e.Tags) > 0:
 			line += " · #" + strings.Join(e.Tags, " #")
 		}
-		line = fmt.Sprintf("%6d\t%s\n", i+1, line)
+		line += "\n"
 		if body.Len()+len(line) > readMaxBytes {
 			end = i
 			truncated = true
