@@ -361,6 +361,7 @@ func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Serv
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
 			"Use offset and limit (in lines) for long files. " +
+			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; other binary files only as their type and size. " +
 			"A folder path (Projects or Projects/) lists the folder instead, and \"\" lists the vault root: " +
 			"subfolders with the number of notes inside, files with their tags; offset and limit then count entries.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
@@ -477,21 +478,31 @@ type ReadArgs struct {
 }
 
 func (s *Server) readTool(_ context.Context, _ *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
-	text, err := s.Read(a)
+	text, img, err := s.read(a)
 	if err != nil {
 		return nil, nil, err
 	}
-	return textResult(text), nil, nil
+	res := textResult(text)
+	if img != nil {
+		res.Content = append(res.Content, img)
+	}
+	return res, nil, nil
 }
 
-// Read implements the read tool.
+// Read implements the read tool. For an image it returns only the text part.
 func (s *Server) Read(a ReadArgs) (string, error) {
+	text, _, err := s.read(a)
+	return text, err
+}
+
+func (s *Server) read(a ReadArgs) (string, *mcp.ImageContent, error) {
 	snap, err := s.snapshot()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if dir, ok := vault.FolderPath(a.Path); ok && snap.IsFolder(dir) {
-		return s.listFolder(snap, dir, a)
+		text, err := s.listFolder(snap, dir, a)
+		return text, nil, err
 	}
 	var content, p, etag string
 	cands := snap.Lookup(a.Path)
@@ -504,21 +515,22 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		for i, n := range cands {
 			paths[i] = n.Path
 		}
-		return "", fmt.Errorf("%q matches several notes, give the path: %s", a.Path, strings.Join(paths, ", "))
+		return "", nil, fmt.Errorf("%q matches several notes, give the path: %s", a.Path, strings.Join(paths, ", "))
 	default:
 		clean, err := vault.CleanPath(a.Path)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if snap.Opts.Hidden(clean) {
-			return "", fmt.Errorf("%s: not accessible (hidden or excluded folder)", clean)
+			return "", nil, fmt.Errorf("%s: not accessible (hidden or excluded folder)", clean)
 		}
 		data, clean, err := snap.ReadFile(clean)
 		if err != nil {
-			return "", fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
+			return "", nil, fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
 		}
 		if !utf8.Valid(data) {
-			return "", fmt.Errorf("%s is a binary file", clean)
+			text, img := readBinary(clean, data)
+			return text, img, nil
 		}
 		content, p, etag = string(data), clean, vault.ETag(data)
 	}
@@ -533,7 +545,7 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		limit = readDefaultLines
 	}
 	if start > len(lines) && len(lines) > 0 {
-		return "", fmt.Errorf("%s has %d lines, offset %d is past the end", p, len(lines), start)
+		return "", nil, fmt.Errorf("%s has %d lines, offset %d is past the end", p, len(lines), start)
 	}
 	end := min(len(lines), start-1+limit)
 
@@ -560,7 +572,7 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 		}
 		header += fmt.Sprintf(" (%s: read again with offset %d)", hint, end+1)
 	}
-	return header + "\n" + body.String(), nil
+	return header + "\n" + body.String(), nil, nil
 }
 
 func (s *Server) searchTool(_ context.Context, _ *mcp.CallToolRequest, req search.Request) (*mcp.CallToolResult, any, error) {
