@@ -11,11 +11,11 @@ Design and roadmap: [DESIGN.md](DESIGN.md). Current stage: reading and writing o
 ## Layout
 
 - `cmd/vaultmcp/` — the binary: flags, `serve` (MCP over stdio), `http` and `token create|revoke|list` (`http.go`), and the debug subcommands `search`, `read`, `instructions`, `skills`.
-- `internal/auth/` — tokens of the HTTP mode: generation and hashes, checking scope and `from` networks, the client address behind trusted proxies, the failure rate limit and the HTTP middleware.
+- `internal/auth/` — tokens of the HTTP mode: generation and hashes, checking scope and `from` networks, the client address behind trusted proxies, the failure counter and the HTTP middleware.
 - `internal/vault/` — the in-memory index: walking the vault, parsing notes (frontmatter, tags, links, headings), link resolution, safe file access through `os.Root`, Unicode NFC handling; atomic writes, moves and the trash (`write.go`); folder listing and folder moves (`folder.go`); rewriting links when notes move (`links.go`).
 - `internal/query/` — the Bases expression language: parser (`parse.go`), values (`value.go`), interpreter (`eval.go`), functions and methods (`funcs.go`), filters (`filter.go`).
 - `internal/search/` — the `search` tool: text, regex, filter, fields, sorting, grouping and output formatting.
-- `internal/server/` — config, MCP wiring (tools, resources, prompts, instructions), the write tools and the write log (`write.go`), the HTTP handler and config reload (`http.go`), token edits in the config file (`tokens.go`), and `guide.md`, the reference served to agents as `vault://guide`.
+- `internal/server/` — config, MCP wiring (tools, resources, prompts, instructions), the write tools (`write.go`), the audit log of every tool call (`audit.go`), the HTTP handler and config reload (`http.go`), token edits in the config file (`tokens.go`), and `guide.md`, the reference served to agents as `vault://guide`.
 - `internal/testvault/` — the fixture vault used by all tests.
 
 ## Commands
@@ -52,4 +52,5 @@ Try a change against a real vault without an MCP client: `go run ./cmd/vaultmcp 
 - **Few tools.** New behaviour should be a `search` parameter or an expression function before it is a new tool. See DESIGN.md §5 for why.
 - **Tests.** Add a case to the table tests (`query_test.go`, `server_test.go`, `http_test.go`, `auth_test.go`) for every new function, parameter or bug fix. If the fixture vault needs a new note, add it to `internal/testvault` and check that existing counts in tests still hold.
 - **Tokens.** Never log a token or put one in an error message; only names and hashes. A read token must never reach a write tool.
+- **Comments only where they help.** No comment on code that reads plainly. Explain logic that is not clear at first read, and always explain a hack or non-obvious behaviour (why, not what).
 - **No personal data.** Examples and fixtures use made-up notes (`Projects/Alpha.md`, `Home.md`), never anyone's real vault.

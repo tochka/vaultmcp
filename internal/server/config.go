@@ -26,8 +26,11 @@ type Config struct {
 	Timezone       string   `yaml:"timezone"`
 	// ReadOnly leaves out the write tools (write, edit, move, delete).
 	ReadOnly bool `yaml:"read_only"`
-	// WriteLog is a file outside the vault where every write is appended as
-	// a JSON line. Unset means standard error.
+	// AuditLog is a file outside the vault where every tool call (reads,
+	// searches and writes, refused ones too) is appended as a JSON line.
+	// Unset means standard error. It is opened at startup.
+	AuditLog string `yaml:"audit_log"`
+	// WriteLog is the old name of AuditLog, still accepted.
 	WriteLog string `yaml:"write_log"`
 
 	HTTP HTTPConfig `yaml:"http"`
@@ -69,6 +72,9 @@ func LoadConfig(path string) (*Config, error) {
 	if _, err := auth.ParseNetworks(c.HTTP.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("%s: http.trusted_proxies: %w", path, err)
 	}
+	if c.AuditLog != "" && c.WriteLog != "" && c.AuditLog != c.WriteLog {
+		return nil, fmt.Errorf("%s: audit_log and write_log (its old name) name different files: keep audit_log", path)
+	}
 	if c.Timezone != "" {
 		if _, err := time.LoadLocation(c.Timezone); err != nil {
 			return nil, fmt.Errorf("%s: timezone: %w", path, err)
@@ -78,6 +84,15 @@ func LoadConfig(path string) (*Config, error) {
 		c.Instructions = []string{"AGENTS.md", "CLAUDE.md"}
 	}
 	return c, nil
+}
+
+// AuditLogFile is the audit log file: audit_log, or its old name write_log;
+// "" means standard error.
+func (c *Config) AuditLogFile() string {
+	if c.AuditLog != "" {
+		return c.AuditLog
+	}
+	return c.WriteLog
 }
 
 // VaultOptions turns the config into index options.
