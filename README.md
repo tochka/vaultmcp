@@ -137,7 +137,7 @@ auth:
       from: [160.79.104.0/21]       # optional
 ```
 
-**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape; vaultmcp runs in a read-only distroless container with no capabilities and no route to the internet, and sees only the vault folder.
+**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape; vaultmcp runs in a read-only `scratch` container (nothing but the binary) with no capabilities and no route to the internet, and sees only the vault folder.
 
 ```bash
 cd deploy

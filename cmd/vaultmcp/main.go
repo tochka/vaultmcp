@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	_ "time/tzdata" // the timezone setting works where the system has no zone database (the scratch image)
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
