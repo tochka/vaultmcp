@@ -203,9 +203,10 @@ func (s *Server) Instructions() string {
 	var b strings.Builder
 	// Each tool describes itself in tools/list; this only adds what spans
 	// the tools, so nothing here needs to change with read-only mode.
-	b.WriteString("This server gives access to an Obsidian vault: Markdown notes, returned raw. ")
-	b.WriteString("Paths are full paths from the vault root, as read and search show them (Projects/Alpha.md). ")
-	b.WriteString("search filters use the Obsidian Bases expression language: read resource vault://guide before writing one.\n")
+	b.WriteString("This server gives access to an Obsidian vault: a folder of Markdown notes, returned raw. ")
+	b.WriteString("Obsidian adds [[wikilinks]], YAML frontmatter properties, #tags and ![[embeds]] to Markdown; ")
+	b.WriteString("resource vault://guide explains them and the Obsidian Bases expression language that search filters use: read it before writing notes or filters. ")
+	b.WriteString("Paths are full paths from the vault root, as read and search show them (Projects/Alpha.md).\n")
 	if s.instr != "" {
 		if data, err := fs.ReadFile(s.ix.Root().FS(), s.instr); err == nil {
 			fmt.Fprintf(&b, "\n# How this vault is kept (%s)\n\n", s.instr)

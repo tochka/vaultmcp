@@ -4,6 +4,19 @@ The vault is a folder of Markdown notes. Tools return and take raw Markdown, not
 
 The write tools take only the full path from the vault root, extension included, exactly as `read` and `search` show it: `Projects/Alpha.md`. Note names, `.`, `..`, empty parts, leading `/` and `\` are refused.
 
+## Obsidian in brief
+Obsidian keeps notes as plain Markdown files in a folder, the vault. On top of Markdown it adds:
+- Wikilinks: `[[Note]]` links a note by file name, without folder or `.md`. `[[Note|shown text]]`, `[[Note#Heading]]`, `[[Note#^id]]` (a block id is `^id` at the end of a paragraph). Use them inside the vault, `[text](https://…)` for the web. In a table escape the pipe: `[[Note\|text]]`. `move` rewrites them.
+- Embeds: `![[Note]]`, `![[Note#Heading]]`, `![[image.png|300]]` show a note or file inline.
+- Properties: YAML frontmatter between `---` lines at the top. Built in: `tags`, `aliases` (other names; links still use the file name), `cssclasses`; the rest are the vault's own. Quote links in YAML: `up: "[[Projects]]"`.
+- Tags: `#tag` or `#area/sub` in text, or in the `tags` property without `#`. Not digits only; a space ends a tag.
+- Callouts: `> [!note] Title`, `> [!warning]-` (folded).
+- Tasks `- [ ]` / `- [x]`, highlights `==text==`, hidden comments `%%text%%`.
+- Daily notes: one note per day named by date (often `YYYY-MM-DD`) in a folder the vault chooses.
+- Bases: `.base` files and ```` ```base ```` blocks are saved views over notes' properties, in the expression language `search` takes in `where`.
+
+Follow the conventions the vault already uses (look at similar notes) over these defaults.
+
 ## Tools
 - `read(path)` — a note or file with line numbers and its etag. `path` is a vault path (`Folder/Note.md`) or a note name as written in `[[…]]` (`Note`). Long files: `offset` / `limit` in lines.
 - `read` of a folder lists it: `read("/")` or `read("")` for the vault root, `read("Projects")` for a folder. One entry per line, folders first: `Projects/Old/ · 3 notes` (notes inside, subfolders included), then files with their tags: `Projects/Alpha.md · #project`. `offset` / `limit` count entries (default 500). When a folder and a note share a name, `read("Daily")` lists the folder and `read("Daily.md")` reads the note. Use it to look around a vault you do not know; use `search` to find notes by content or properties.
