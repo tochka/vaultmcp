@@ -49,14 +49,14 @@ func intp(n int) *int { return &n }
 
 // WriteArgs are the arguments of the write tool.
 type WriteArgs struct {
-	Path    string `json:"path" jsonschema:"Vault path of the file, e.g. Projects/New idea.md. .md is added when the name has no extension."`
+	Path    string `json:"path" jsonschema:"Full path from the vault root, extension included: Projects/New idea.md."`
 	Content string `json:"content" jsonschema:"The whole file content."`
 	ETag    string `json:"etag,omitempty" jsonschema:"Required to overwrite an existing file: the etag from your last read of it."`
 }
 
 // EditArgs are the arguments of the edit tool.
 type EditArgs struct {
-	Path       string `json:"path" jsonschema:"Vault path or note name as in [[…]]."`
+	Path       string `json:"path" jsonschema:"Full path from the vault root, as read and search show it: Projects/Alpha.md."`
 	Old        string `json:"old" jsonschema:"Exact text to replace, without line numbers. Must occur exactly once unless replace_all is set."`
 	New        string `json:"new" jsonschema:"Replacement text; empty deletes old."`
 	ReplaceAll bool   `json:"replace_all,omitempty" jsonschema:"Replace every occurrence of old."`
@@ -65,20 +65,20 @@ type EditArgs struct {
 
 // MoveArgs are the arguments of the move tool.
 type MoveArgs struct {
-	From string `json:"from" jsonschema:"Vault path or note name as in [[…]]."`
-	To   string `json:"to" jsonschema:"New name (renames in place), new path (Folder/Name.md), or a folder ending in / (keeps the name)."`
+	From string `json:"from" jsonschema:"Full path from the vault root: Projects/Alpha.md."`
+	To   string `json:"to" jsonschema:"Full new path from the vault root, same extension: Archive/Alpha.md."`
 }
 
 // DeleteArgs are the arguments of the delete tool.
 type DeleteArgs struct {
-	Path string `json:"path" jsonschema:"Vault path or note name as in [[…]]."`
+	Path string `json:"path" jsonschema:"Full path from the vault root: Projects/Alpha.md."`
 }
 
 func (s *Server) addWriteTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "write",
 		Description: "Create a file, or overwrite one with the etag from your last read of it. " +
-			"Prefer edit for changes to an existing note. Folders are created as needed.",
+			"path is the full path from the vault root, extension included. Prefer edit for changes to an existing note. Folders are created as needed.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
 	}, wrap(s.write))
 	mcp.AddTool(srv, &mcp.Tool{
@@ -91,7 +91,7 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "move",
 		Description: "Rename or move a note or file and rewrite the links to it in every note, as Obsidian does. " +
-			"to without a folder renames in place; Folder/ moves keeping the name. Never replaces an existing file.",
+			"from and to are full paths from the vault root. Never replaces an existing file.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
 	}, wrap(s.move))
 	mcp.AddTool(srv, &mcp.Tool{
@@ -119,25 +119,6 @@ func wrap[A any](f func(client string, a A) (string, error)) mcp.ToolHandlerFor[
 	}
 }
 
-// target finds the vault path of an existing note or file named by ref.
-func target(snap *vault.Snapshot, ref string) (string, error) {
-	if strings.TrimSpace(ref) == "" {
-		return "", errors.New("path is required")
-	}
-	cands := snap.Lookup(ref)
-	switch {
-	case len(cands) == 1:
-		return cands[0].Path, nil
-	case len(cands) > 1:
-		paths := make([]string, len(cands))
-		for i, n := range cands {
-			paths[i] = n.Path
-		}
-		return "", fmt.Errorf("%q matches several notes, give the path: %s", ref, strings.Join(paths, ", "))
-	}
-	return vault.CleanPath(ref)
-}
-
 // checkFrontmatter refuses content whose frontmatter is not valid YAML,
 // unless the frontmatter is exactly as it was: a note that was already broken
 // can still have its body edited.
@@ -159,12 +140,9 @@ func checkFrontmatter(before, after string, existed bool) error {
 func (s *Server) write(client string, a WriteArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	p, err := vault.CleanPath(a.Path)
+	p, err := vault.StrictPath(a.Path)
 	if err != nil {
 		return "", err
-	}
-	if path.Ext(p) == "" {
-		p += ".md"
 	}
 	cur, exists, err := s.ix.ReadCurrent(p)
 	if err != nil {
@@ -197,11 +175,7 @@ func (s *Server) write(client string, a WriteArgs) (string, error) {
 func (s *Server) edit(client string, a EditArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	snap, err := s.ix.Fresh()
-	if err != nil {
-		return "", err
-	}
-	p, err := target(snap, a.Path)
+	p, err := vault.StrictPath(a.Path)
 	if err != nil {
 		return "", err
 	}
@@ -262,7 +236,7 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	from, err := target(snap, a.From)
+	from, err := vault.StrictPath(a.From)
 	if err != nil {
 		return "", err
 	}
@@ -271,26 +245,14 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	} else if !exists {
 		return "", fmt.Errorf("%s: not found", from)
 	}
-	raw := strings.TrimSpace(strings.ReplaceAll(a.To, "\\", "/"))
-	if raw == "" {
-		return "", errors.New("to is required")
-	}
-	to := ""
-	switch {
-	case strings.HasSuffix(raw, "/"):
-		to = strings.TrimSuffix(raw, "/") + "/" + path.Base(from)
-	case !strings.Contains(raw, "/"):
-		to = path.Join(path.Dir(from), raw)
-	default:
-		to = raw
-	}
-	if to, err = vault.CleanPath(to); err != nil {
+	to, err := vault.StrictPath(a.To)
+	if err != nil {
 		return "", err
 	}
-	isNote := snap.Note(from) != nil
-	if isNote && !strings.EqualFold(path.Ext(to), ".md") {
-		to += ".md"
+	if !strings.EqualFold(path.Ext(to), path.Ext(from)) {
+		return "", fmt.Errorf("%s: keep the extension %s", to, path.Ext(from))
 	}
+	isNote := snap.Note(from) != nil
 	if to == from {
 		return "", fmt.Errorf("%s: already at that path", from)
 	}
@@ -346,7 +308,7 @@ func (s *Server) delete(client string, a DeleteArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	p, err := target(snap, a.Path)
+	p, err := vault.StrictPath(a.Path)
 	if err != nil {
 		return "", err
 	}

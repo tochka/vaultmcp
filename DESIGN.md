@@ -101,8 +101,10 @@ Resulting `instructions`:
 | `write(path, content, etag?)` | Create a note. Overwriting an existing one requires the `etag` from the last `read`. |
 | `edit(path, old, new, replace_all?, etag?)` | Replace a fragment, like Edit in Claude Code: `old` must occur exactly once. Frontmatter properties are edited the same way, and text is inserted under a heading (`old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`). |
 | `search(...)` | The only search tool, see §6. Replaces list, grep, tags, properties, backlinks. |
-| `move(from, to)` | Rename and/or move **and rewrite links** in every note. `to` without a folder renames in place; with a folder it moves. |
+| `move(from, to)` | Rename and/or move **and rewrite links** in every note. Both are full paths from the vault root. |
 | `delete(path)` | Move to the configured `trash` (never erase), keeping the folder structure there (`.trash/Projects/Alpha.md`, then `Alpha 2.md`). Returns the notes that linked to it — those links are now broken. |
+
+Paths in the write tools are strict: the full path from the vault root with the extension (`Projects/Alpha.md`), no note names, no `.`/`..`/empty parts, no leading `/` or `\`. Nothing is fixed up, so what the agent sends is exactly the file that changes; `read` and `search` show paths in this form. (`os.Root` keeps every access inside the vault either way; strictness is about predictability.)
 
 Why so few:
 - Agents are trained on `Read`/`Write`/`Edit` — the same three verbs with the same semantics, nothing to learn.

@@ -15,6 +15,55 @@ import (
 	"github.com/tochka/vaultmcp/internal/testvault"
 )
 
+// step is one tool call in a table test. Steps of one table run in order
+// against the same vault, so later steps see what earlier ones changed.
+type step struct {
+	name    string                                     // what is tested and the behaviour we expect
+	tool    string                                     // tool to call
+	args    map[string]any                             // its arguments; "$etag" is replaced by the last etag seen
+	want    []string                                   // substrings of the result
+	wantErr string                                     // non-empty: the call must fail with this substring
+	check   func(t *testing.T, dir string, out string) // extra checks on the vault folder
+}
+
+var etagRe = regexp.MustCompile(`etag ([0-9a-f]{16})`)
+
+func runSteps(t *testing.T, cs *mcp.ClientSession, dir string, steps []step) {
+	t.Helper()
+	etag := ""
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			args := map[string]any{}
+			for k, v := range s.args {
+				if v == "$etag" {
+					v = etag
+				}
+				args[k] = v
+			}
+			out, isErr := call(t, cs, s.tool, args)
+			if m := etagRe.FindStringSubmatch(out); m != nil && !isErr {
+				etag = m[1]
+			}
+			switch {
+			case s.wantErr != "" && !isErr:
+				t.Fatalf("%s %v should fail with %q, got:\n%s", s.tool, args, s.wantErr, out)
+			case s.wantErr != "" && !strings.Contains(out, s.wantErr):
+				t.Fatalf("%s %v: error %q lacks %q", s.tool, args, out, s.wantErr)
+			case s.wantErr == "" && isErr:
+				t.Fatalf("%s %v: unexpected error: %s", s.tool, args, out)
+			}
+			for _, w := range s.want {
+				if !strings.Contains(out, w) {
+					t.Errorf("result lacks %q:\n%s", w, out)
+				}
+			}
+			if s.check != nil {
+				s.check(t, dir, out)
+			}
+		})
+	}
+}
+
 func readDisk(t *testing.T, dir, p string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
@@ -24,278 +73,302 @@ func readDisk(t *testing.T, dir, p string) string {
 	return string(data)
 }
 
-func exists(dir, p string) bool {
-	_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p)))
-	return err == nil
-}
-
-type clientSession = *mcp.ClientSession
-
-var etagRe = regexp.MustCompile(`etag ([0-9a-f]{16})`)
-
-func etagOf(t *testing.T, out string) string {
-	t.Helper()
-	m := etagRe.FindStringSubmatch(out)
-	if m == nil {
-		t.Fatalf("no etag in %q", out)
-	}
-	return m[1]
-}
-
-// mustCall calls a tool and fails the test on a tool error.
-func mustCall(t *testing.T, cs clientSession, tool string, args map[string]any) string {
-	t.Helper()
-	out, isErr := call(t, cs, tool, args)
-	if isErr {
-		t.Fatalf("%s %v: %s", tool, args, out)
-	}
-	return out
-}
-
-func mustFail(t *testing.T, cs clientSession, tool string, args map[string]any, want string) {
-	t.Helper()
-	out, isErr := call(t, cs, tool, args)
-	if !isErr {
-		t.Errorf("%s %v should fail, got: %s", tool, args, out)
-	} else if !strings.Contains(out, want) {
-		t.Errorf("%s %v: error %q lacks %q", tool, args, out, want)
+// fileIs checks the content of a file on disk.
+func fileIs(p, want string) func(*testing.T, string, string) {
+	return func(t *testing.T, dir, _ string) {
+		if got := readDisk(t, dir, p); got != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
+		}
 	}
 }
 
-func TestReadOnly(t *testing.T) {
+// fileHas checks that a file on disk contains a substring.
+func fileHas(p, want string) func(*testing.T, string, string) {
+	return func(t *testing.T, dir, _ string) {
+		if got := readDisk(t, dir, p); !strings.Contains(got, want) {
+			t.Errorf("%s lacks %q:\n%s", p, want, got)
+		}
+	}
+}
+
+// present checks which files exist (true) or not (false).
+func present(files map[string]bool) func(*testing.T, string, string) {
+	return func(t *testing.T, dir, _ string) {
+		for p, want := range files {
+			_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p)))
+			if got := err == nil; got != want {
+				t.Errorf("%s exists = %v, want %v", p, got, want)
+			}
+		}
+	}
+}
+
+func TestReadOnlyLeavesOutWriteTools(t *testing.T) {
 	cs := connect(t, func(c *server.Config) { c.ReadOnly = true })
 	tools, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(tools.Tools) != 2 {
-		t.Errorf("read-only server has %d tools", len(tools.Tools))
+		t.Errorf("read-only server has %d tools, want read and search", len(tools.Tools))
 	}
 	if strings.Contains(cs.InitializeResult().Instructions, "edit(") {
 		t.Error("read-only instructions mention edit")
 	}
 }
 
-func TestWriteTool(t *testing.T) {
-	cs, dir := connectVault(t)
-
-	out := mustCall(t, cs, "write", map[string]any{"path": "Inbox/Idea", "content": "---\ntags: [idea]\n---\nLinks to [[Alpha]].\n"})
-	if !strings.HasPrefix(out, "Created Inbox/Idea.md · etag ") {
-		t.Errorf("write: %s", out)
-	}
-	if readDisk(t, dir, "Inbox/Idea.md") != "---\ntags: [idea]\n---\nLinks to [[Alpha]].\n" {
-		t.Error("content not written")
-	}
-	if out := mustCall(t, cs, "search", map[string]any{"where": `file.hasTag("idea")`}); !strings.Contains(out, "Inbox/Idea.md") {
-		t.Errorf("new note not found right after the write:\n%s", out)
-	}
-	if out := mustCall(t, cs, "search", map[string]any{"where": `file.hasLink(link("Alpha"))`}); !strings.Contains(out, "6 notes match") {
-		t.Errorf("backlinks not updated:\n%s", out)
-	}
-
-	mustFail(t, cs, "write", map[string]any{"path": "Inbox/Idea.md", "content": "x"}, "already exists")
-	mustFail(t, cs, "write", map[string]any{"path": "Inbox/Idea.md", "content": "x", "etag": "0000000000000000"}, "changed since")
-	read := mustCall(t, cs, "read", map[string]any{"path": "Inbox/Idea.md"})
-	out = mustCall(t, cs, "write", map[string]any{"path": "Inbox/Idea.md", "content": "new\n", "etag": etagOf(t, read)})
-	if !strings.HasPrefix(out, "Updated Inbox/Idea.md") || readDisk(t, dir, "Inbox/Idea.md") != "new\n" {
-		t.Errorf("overwrite: %s", out)
-	}
-	mustFail(t, cs, "write", map[string]any{"path": "Inbox/Gone.md", "content": "x", "etag": etagOf(t, read)}, "does not exist")
-
-	mustFail(t, cs, "write", map[string]any{"path": "Bad2.md", "content": "---\na: 1\nb: [\n---\nbody\n"}, "frontmatter is not valid YAML: line 3")
-	if exists(dir, "Bad2.md") {
-		t.Error("note with invalid frontmatter was written")
-	}
-	for _, p := range []string{".obsidian/app.json", ".obsidian/x.md", "../outside.md", "/etc/x.md", "Secret/x.md"} {
-		mustFail(t, connectExclude(t), "write", map[string]any{"path": p, "content": "x"}, "")
-	}
-	mustFail(t, cs, "write", map[string]any{"path": "projects/New.md", "content": "x"}, "letter case")
-	mustFail(t, cs, "write", map[string]any{"path": "Projects/alpha.md", "content": "x"}, "Projects/Alpha.md")
-
-	// Temporary files never stay behind.
-	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if strings.Contains(p, ".vaultmcp-") {
-			t.Errorf("temporary file left: %s", p)
+func TestWritePathsMustBeFullAndStrict(t *testing.T) {
+	cs, dir := connectVault(t, func(c *server.Config) { c.Exclude = []string{"Secret"} })
+	var steps []step
+	for _, tool := range []string{"write", "edit", "move", "delete"} {
+		for _, c := range []struct{ name, path, wantErr string }{
+			{"a note name instead of a path is refused", "Alpha", "no extension"},
+			{"a path without extension is refused", "Projects/Alpha", "no extension"},
+			{"a parent folder part is refused", "Projects/../Home.md", `".."`},
+			{"an escape from the vault is refused", "../outside.md", `".."`},
+			{"a current folder part is refused", "./Home.md", `"."`},
+			{"an empty part is refused", "Projects//Alpha.md", "empty"},
+			{"a trailing slash is refused", "Projects/", "empty"},
+			{"an absolute path is refused", "/etc/passwd.md", "absolute"},
+			{"a Windows drive path is refused", "C:/x.md", "absolute"},
+			{"backslashes are refused", `Projects\Alpha.md`, "use /"},
+			{"spaces around a name are refused", " Home.md", "space"},
+			{"a dot folder is not accessible", ".obsidian/app.json", "not accessible"},
+			{"an excluded folder is not accessible", "Secret/hidden.md", "not accessible"},
+		} {
+			args := map[string]map[string]any{
+				"write":  {"path": c.path, "content": "x"},
+				"edit":   {"path": c.path, "old": "a", "new": "b"},
+				"move":   {"from": c.path, "to": "Moved.md"},
+				"delete": {"path": c.path},
+			}[tool]
+			steps = append(steps, step{name: tool + ": " + c.name, tool: tool, args: args, wantErr: c.wantErr})
 		}
-		return nil
-	})
+	}
+	steps = append(steps,
+		step{name: "move: the target path is checked the same way", tool: "move",
+			args: map[string]any{"from": "Home.md", "to": "../Home.md"}, wantErr: `".."`},
+		step{name: "move: a note keeps its extension", tool: "move",
+			args: map[string]any{"from": "Home.md", "to": "Home.txt"}, wantErr: "keep the extension .md"},
+		step{name: "nothing was changed by the refused calls", tool: "search",
+			args: map[string]any{"where": "true", "include": []string{"Templates"}}, want: []string{"10 notes match"},
+			check: present(map[string]bool{"Home.md": true, "Moved.md": false, "x.md": false})},
+	)
+	runSteps(t, cs, dir, steps)
 }
 
-func connectExclude(t *testing.T) clientSession {
-	return connect(t, func(c *server.Config) { c.Exclude = []string{"Secret"} })
+func TestWriteTool(t *testing.T) {
+	cs, dir := connectVault(t)
+	idea := "---\ntags: [idea]\n---\nLinks to [[Alpha]].\n"
+	runSteps(t, cs, dir, []step{
+		{name: "a new file is created with its folders and the result has its etag",
+			tool: "write", args: map[string]any{"path": "Inbox/Idea.md", "content": idea},
+			want: []string{"Created Inbox/Idea.md · etag "}, check: fileIs("Inbox/Idea.md", idea)},
+		{name: "search sees the new note right away, without waiting for a re-scan",
+			tool: "search", args: map[string]any{"where": `file.hasTag("idea")`}, want: []string{"Inbox/Idea.md"}},
+		{name: "links of the new note count as backlinks right away",
+			tool: "search", args: map[string]any{"where": `file.hasLink(link("Alpha"))`}, want: []string{"6 notes match"}},
+		{name: "overwriting without an etag is refused",
+			tool: "write", args: map[string]any{"path": "Inbox/Idea.md", "content": "x"}, wantErr: "already exists"},
+		{name: "overwriting with a stale etag is refused",
+			tool: "write", args: map[string]any{"path": "Inbox/Idea.md", "content": "x", "etag": "0000000000000000"}, wantErr: "changed since"},
+		{name: "read returns the current etag",
+			tool: "read", args: map[string]any{"path": "Inbox/Idea.md"}, want: []string{"etag "}},
+		{name: "overwriting with the etag from the last read succeeds",
+			tool: "write", args: map[string]any{"path": "Inbox/Idea.md", "content": "new\n", "etag": "$etag"},
+			want: []string{"Updated Inbox/Idea.md"}, check: fileIs("Inbox/Idea.md", "new\n")},
+		{name: "an etag for a file that does not exist is refused",
+			tool: "write", args: map[string]any{"path": "Inbox/Gone.md", "content": "x", "etag": "0000000000000000"}, wantErr: "does not exist"},
+		{name: "invalid frontmatter YAML is refused with the file line number and nothing is written",
+			tool: "write", args: map[string]any{"path": "Bad2.md", "content": "---\na: 1\nb: [\n---\nbody\n"},
+			wantErr: "frontmatter is not valid YAML: line 3", check: present(map[string]bool{"Bad2.md": false})},
+		{name: "a folder differing only in letter case is refused (same folder on macOS)",
+			tool: "write", args: map[string]any{"path": "projects/New.md", "content": "x"}, wantErr: "letter case"},
+		{name: "a file differing only in letter case is refused and the existing path is named",
+			tool: "write", args: map[string]any{"path": "Projects/alpha.md", "content": "x"}, wantErr: "Projects/Alpha.md"},
+		{name: "files other than notes can be created",
+			tool: "write", args: map[string]any{"path": "Views/Projects.base", "content": "filters: {}\n"},
+			check: fileIs("Views/Projects.base", "filters: {}\n")},
+		{name: "no temporary files are left behind",
+			tool: "search", args: map[string]any{"where": "true"},
+			check: func(t *testing.T, dir, _ string) {
+				_ = filepath.WalkDir(dir, func(p string, _ os.DirEntry, _ error) error {
+					if strings.Contains(p, ".vaultmcp-") {
+						t.Errorf("temporary file left: %s", p)
+					}
+					return nil
+				})
+			}},
+	})
 }
 
 func TestEditTool(t *testing.T) {
 	cs, dir := connectVault(t)
-
-	out := mustCall(t, cs, "edit", map[string]any{"path": "Alpha", "old": "status: active", "new": "status: done"})
-	if !strings.HasPrefix(out, "Edited Projects/Alpha.md: 1 replacement · etag ") {
-		t.Errorf("edit: %s", out)
-	}
-	if out := mustCall(t, cs, "search", map[string]any{"where": `file.path == "Projects/Alpha.md"`, "fields": []string{"status"}}); !strings.Contains(out, "status: done") {
-		t.Errorf("index not updated after edit:\n%s", out)
-	}
-	mustCall(t, cs, "edit", map[string]any{"path": "Projects/Alpha.md", "old": "## Log\n", "new": "## Log\n- 2026-12-06 — edited\n"})
-	if !strings.Contains(readDisk(t, dir, "Projects/Alpha.md"), "## Log\n- 2026-12-06 — edited\n- 2026-12-01") {
-		t.Error("insert under heading failed")
-	}
-
-	mustFail(t, cs, "edit", map[string]any{"path": "Alpha", "old": "no such text", "new": "x"}, "not found")
-	mustFail(t, cs, "edit", map[string]any{"path": "Alpha", "old": "- 2026", "new": "x"}, "occurs 3 times")
-	out = mustCall(t, cs, "edit", map[string]any{"path": "Alpha", "old": "- 2026", "new": "* 2026", "replace_all": true})
-	if !strings.Contains(out, "3 replacements") {
-		t.Errorf("replace_all: %s", out)
-	}
-	mustFail(t, cs, "edit", map[string]any{"path": "Alpha", "old": "status: done", "new": "status: [done"}, "frontmatter is not valid YAML")
-	mustFail(t, cs, "edit", map[string]any{"path": "Alpha", "old": "Alpha", "new": "A", "etag": "0000000000000000"}, "changed since")
-	mustFail(t, cs, "edit", map[string]any{"path": "Alpha", "old": "", "new": "x"}, "old is empty")
-	mustFail(t, cs, "edit", map[string]any{"path": "Files/image.png", "old": "PNG", "new": "x"}, "binary")
-
-	// A note whose frontmatter was already broken can still have its body edited.
-	mustCall(t, cs, "edit", map[string]any{"path": "Bad.md", "old": "broken yaml", "new": "still broken"})
-
-	// The NFD file keeps its on-disk name.
-	mustCall(t, cs, "edit", map[string]any{"path": "Ёжик", "old": "Декомпозированное", "new": "Изменённое"})
-	entries, _ := os.ReadDir(filepath.Join(dir, "Projects"))
-	count := 0
-	for _, e := range entries {
-		if norm.NFC.String(e.Name()) == testvault.NFDName {
-			count++
-			if e.Name() != norm.NFD.String(testvault.NFDName) {
-				t.Error("NFD file name was changed")
-			}
-		}
-	}
-	if count != 1 {
-		t.Errorf("%d files named %s after edit", count, testvault.NFDName)
-	}
-
-	// Windows line ends: old is given with \n, as read shows it.
 	if err := os.WriteFile(filepath.Join(dir, "Win.md"), []byte("a\r\nb\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mustCall(t, cs, "edit", map[string]any{"path": "Win.md", "old": "a\nb", "new": "a\nc"})
-	if got := readDisk(t, dir, "Win.md"); got != "a\r\nc\r\n" {
-		t.Errorf("CRLF edit: %q", got)
-	}
+	nfd := "Projects/" + testvault.NFDName
+	runSteps(t, cs, dir, []step{
+		{name: "a property is changed by editing its line",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "status: active", "new": "status: done"},
+			want: []string{"Edited Projects/Alpha.md: 1 replacement · etag "}},
+		{name: "search sees the new property value right away",
+			tool: "search", args: map[string]any{"where": `file.path == "Projects/Alpha.md"`, "fields": []string{"status"}},
+			want: []string{"status: done"}},
+		{name: "a line is inserted under a heading",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "## Log\n", "new": "## Log\n- 2026-12-06 — edited\n"},
+			check: fileHas("Projects/Alpha.md", "## Log\n- 2026-12-06 — edited\n- 2026-12-01")},
+		{name: "text that is not in the note is refused",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "no such text", "new": "x"}, wantErr: "not found"},
+		{name: "text that occurs several times is refused with the count",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "- 2026", "new": "x"}, wantErr: "occurs 3 times"},
+		{name: "replace_all replaces every occurrence",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "- 2026", "new": "* 2026", "replace_all": true},
+			want: []string{"3 replacements"}},
+		{name: "an edit that breaks the frontmatter YAML is refused",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "status: done", "new": "status: [done"}, wantErr: "frontmatter is not valid YAML"},
+		{name: "a stale etag is refused",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "Alpha", "new": "A", "etag": "0000000000000000"}, wantErr: "changed since"},
+		{name: "the etag from the last change is accepted",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "# Alpha", "new": "# Alpha!", "etag": "$etag"}},
+		{name: "an empty old is refused",
+			tool: "edit", args: map[string]any{"path": "Projects/Alpha.md", "old": "", "new": "x"}, wantErr: "old is empty"},
+		{name: "a missing file is reported",
+			tool: "edit", args: map[string]any{"path": "Projects/Nope.md", "old": "a", "new": "b"}, wantErr: "not found"},
+		{name: "binary files are refused",
+			tool: "edit", args: map[string]any{"path": "Files/image.png", "old": "PNG", "new": "x"}, wantErr: "binary"},
+		{name: "a note with already broken frontmatter can still have its body edited",
+			tool: "edit", args: map[string]any{"path": "Bad.md", "old": "broken yaml", "new": "still broken"},
+			check: fileHas("Bad.md", "still broken")},
+		{name: "a file stored with an NFD name is edited in place and keeps its name",
+			tool: "edit", args: map[string]any{"path": nfd, "old": "Декомпозированное", "new": "Изменённое"},
+			check: func(t *testing.T, dir, _ string) {
+				entries, _ := os.ReadDir(filepath.Join(dir, "Projects"))
+				var names []string
+				for _, e := range entries {
+					if norm.NFC.String(e.Name()) == testvault.NFDName {
+						names = append(names, e.Name())
+					}
+				}
+				if len(names) != 1 || names[0] != norm.NFD.String(testvault.NFDName) {
+					t.Errorf("files named %s after edit: %q", testvault.NFDName, names)
+				}
+			}},
+		{name: "a file with Windows line ends is edited with \\n in old, as read shows it",
+			tool: "edit", args: map[string]any{"path": "Win.md", "old": "a\nb", "new": "a\nc"},
+			check: fileIs("Win.md", "a\r\nc\r\n")},
+	})
 }
 
 func TestMoveTool(t *testing.T) {
 	cs, dir := connectVault(t)
-
-	out := mustCall(t, cs, "move", map[string]any{"from": "Alpha", "to": "Alpha One"})
-	if !strings.HasPrefix(out, "Moved Projects/Alpha.md → Projects/Alpha One.md.") || !strings.Contains(out, "Updated links in 5 notes") {
-		t.Errorf("move: %s", out)
-	}
-	if exists(dir, "Projects/Alpha.md") || !exists(dir, "Projects/Alpha One.md") {
-		t.Error("file not renamed")
-	}
-	checks := map[string]string{
-		"Home.md":                       "See [[Alpha One]] and [[Projects/Beta|beta]].",
-		"Projects/Gamma.md":             "Links to [[Alpha One#Log]] and [md](../Home.md).",
-		"Daily/2026-11-01.md":           "Worked on [[Alpha One]] and [[Beta]].",
-		"Projects/" + testvault.NFDName: "up: \"[[Alpha One]]\"",
-	}
-	for p, want := range checks {
-		real := p
-		if p == "Projects/"+testvault.NFDName {
-			real = "Projects/" + norm.NFD.String(testvault.NFDName)
-		}
-		if got := readDisk(t, dir, real); !strings.Contains(got, want) {
-			t.Errorf("%s lacks %q:\n%s", p, want, got)
-		}
-	}
-	if out := mustCall(t, cs, "search", map[string]any{"where": `file.hasLink(link("Alpha One"))`}); !strings.Contains(out, "5 notes match") {
-		t.Errorf("backlinks after move:\n%s", out)
-	}
-
-	// A path-style link that no longer resolves becomes the shortest unique form.
-	out = mustCall(t, cs, "move", map[string]any{"from": "Projects/Beta.md", "to": "Archive/"})
-	if !strings.Contains(out, "→ Archive/Beta.md") {
-		t.Errorf("move to folder: %s", out)
-	}
-	if got := readDisk(t, dir, "Home.md"); !strings.Contains(got, "[[Beta|beta]]") {
-		t.Errorf("Home after moving Beta:\n%s", got)
-	}
-
-	// The moved note's own relative markdown links are kept working.
-	mustCall(t, cs, "move", map[string]any{"from": "Gamma", "to": "Archive/Old/Gamma.md"})
-	if got := readDisk(t, dir, "Archive/Old/Gamma.md"); !strings.Contains(got, "[md](../../Home.md)") || !strings.Contains(got, "[[Alpha One#Log]]") {
-		t.Errorf("Gamma after move:\n%s", got)
-	}
-
-	// Two notes with one name: links get the path where the name is ambiguous.
-	mustCall(t, cs, "write", map[string]any{"path": "Archive/Home.md", "content": "other home\n"})
-	mustCall(t, cs, "move", map[string]any{"from": "Home.md", "to": "Start"})
-	if got := readDisk(t, dir, "Projects/Alpha One.md"); !strings.Contains(got, `up: "[[Start]]"`) {
-		t.Errorf("Alpha One after renaming Home:\n%s", got)
-	}
-
-	mustFail(t, cs, "move", map[string]any{"from": "Start", "to": "Archive/Home.md"}, "already exists")
-	mustFail(t, cs, "move", map[string]any{"from": "Start", "to": ".obsidian/Start.md"}, "not accessible")
-	mustFail(t, cs, "move", map[string]any{"from": "Nope", "to": "X"}, "not found")
-	mustFail(t, cs, "move", map[string]any{"from": "Start", "to": "../Start.md"}, "outside")
+	nfdDisk := "Projects/" + norm.NFD.String(testvault.NFDName)
+	runSteps(t, cs, dir, []step{
+		{name: "a rename rewrites links in every note, keeping headings and display text",
+			tool: "move", args: map[string]any{"from": "Projects/Alpha.md", "to": "Projects/Alpha One.md"},
+			want: []string{"Moved Projects/Alpha.md → Projects/Alpha One.md.", "Updated links in 5 notes"},
+			check: func(t *testing.T, dir, out string) {
+				present(map[string]bool{"Projects/Alpha.md": false, "Projects/Alpha One.md": true})(t, dir, out)
+				fileHas("Home.md", "See [[Alpha One]] and [[Projects/Beta|beta]].")(t, dir, out)
+				fileHas("Projects/Gamma.md", "Links to [[Alpha One#Log]] and [md](../Home.md).")(t, dir, out)
+				fileHas("Daily/2026-11-01.md", "Worked on [[Alpha One]] and [[Beta]].")(t, dir, out)
+				fileHas(nfdDisk, `up: "[[Alpha One]]"`)(t, dir, out)
+			}},
+		{name: "backlinks follow the renamed note",
+			tool: "search", args: map[string]any{"where": `file.hasLink(link("Alpha One"))`}, want: []string{"5 notes match"}},
+		{name: "a path-style link that would no longer resolve becomes the shortest unique name",
+			tool: "move", args: map[string]any{"from": "Projects/Beta.md", "to": "Archive/Beta.md"},
+			want: []string{"→ Archive/Beta.md"}, check: fileHas("Home.md", "[[Beta|beta]]")},
+		{name: "relative markdown links of the moved note keep pointing at the same notes",
+			tool: "move", args: map[string]any{"from": "Projects/Gamma.md", "to": "Archive/Old/Gamma.md"},
+			check: fileHas("Archive/Old/Gamma.md", "Links to [[Alpha One#Log]] and [md](../../Home.md).")},
+		{name: "a second note with the same name can be created",
+			tool: "write", args: map[string]any{"path": "Archive/Home.md", "content": "other home\n"}},
+		{name: "renaming one of two same-named notes updates links to it in frontmatter",
+			tool: "move", args: map[string]any{"from": "Home.md", "to": "Start.md"},
+			check: fileHas("Projects/Alpha One.md", `up: "[[Start]]"`)},
+		{name: "an existing file is never replaced",
+			tool: "move", args: map[string]any{"from": "Start.md", "to": "Archive/Home.md"}, wantErr: "already exists"},
+		{name: "a note cannot be moved into a dot folder",
+			tool: "move", args: map[string]any{"from": "Start.md", "to": ".obsidian/Start.md"}, wantErr: "not accessible"},
+		{name: "a missing source is reported",
+			tool: "move", args: map[string]any{"from": "Nope.md", "to": "X.md"}, wantErr: "not found"},
+		{name: "a rename that only changes letter case is allowed",
+			tool: "move", args: map[string]any{"from": "Start.md", "to": "start.md"},
+			check: present(map[string]bool{"start.md": true})},
+	})
 }
 
 func TestDeleteTool(t *testing.T) {
 	cs, dir := connectVault(t)
-	out := mustCall(t, cs, "delete", map[string]any{"path": "Beta"})
-	if !strings.Contains(out, "(.trash/Projects/Beta.md)") || !strings.Contains(out, "2 notes linked to it") || !strings.Contains(out, "Home.md") {
-		t.Errorf("delete: %s", out)
-	}
-	if exists(dir, "Projects/Beta.md") || !exists(dir, ".trash/Projects/Beta.md") {
-		t.Error("not moved to the trash")
-	}
-	mustFail(t, cs, "delete", map[string]any{"path": "Projects/Beta.md"}, "not found")
-
-	mustCall(t, cs, "write", map[string]any{"path": "Projects/Beta.md", "content": "again\n"})
-	if out := mustCall(t, cs, "delete", map[string]any{"path": "Projects/Beta.md"}); !strings.Contains(out, ".trash/Projects/Beta 2.md") {
-		t.Errorf("second delete: %s", out)
-	}
-	mustFail(t, cs, "delete", map[string]any{"path": ".trash/Old.md"}, "not accessible")
-	mustCall(t, cs, "delete", map[string]any{"path": "Files/image.png"})
+	runSteps(t, cs, dir, []step{
+		{name: "a note goes to the trash with its folder, and notes linking to it are listed",
+			tool: "delete", args: map[string]any{"path": "Projects/Beta.md"},
+			want:  []string{"(.trash/Projects/Beta.md)", "2 notes linked to it", "Home.md", "Daily/2026-11-01.md"},
+			check: present(map[string]bool{"Projects/Beta.md": false, ".trash/Projects/Beta.md": true})},
+		{name: "a file that is already gone is reported",
+			tool: "delete", args: map[string]any{"path": "Projects/Beta.md"}, wantErr: "not found"},
+		{name: "a new note with the same path can be created",
+			tool: "write", args: map[string]any{"path": "Projects/Beta.md", "content": "again\n"}},
+		{name: "deleting it again numbers it in the trash instead of overwriting",
+			tool: "delete", args: map[string]any{"path": "Projects/Beta.md"}, want: []string{".trash/Projects/Beta 2.md"},
+			check: fileIs(".trash/Projects/Beta.md", testvault.Files["Projects/Beta.md"])},
+		{name: "files in the dot trash are not accessible",
+			tool: "delete", args: map[string]any{"path": ".trash/Old.md"}, wantErr: "not accessible"},
+		{name: "files other than notes can be deleted",
+			tool: "delete", args: map[string]any{"path": "Files/image.png"},
+			check: present(map[string]bool{".trash/Files/image.png": true})},
+	})
 }
 
-func TestTrashFolderVisible(t *testing.T) {
+func TestDeleteToVisibleTrash(t *testing.T) {
 	cs, dir := connectVault(t, func(c *server.Config) { c.Trash = "Trash" })
-	mustCall(t, cs, "delete", map[string]any{"path": "Gamma"})
-	if !exists(dir, "Trash/Projects/Gamma.md") {
-		t.Fatal("not moved to the configured trash")
-	}
-	mustFail(t, cs, "delete", map[string]any{"path": "Trash/Projects/Gamma.md"}, "already in the trash")
+	runSteps(t, cs, dir, []step{
+		{name: "a configured trash folder is used",
+			tool: "delete", args: map[string]any{"path": "Projects/Gamma.md"},
+			check: present(map[string]bool{"Trash/Projects/Gamma.md": true})},
+		{name: "a file already in the trash cannot be deleted again",
+			tool: "delete", args: map[string]any{"path": "Trash/Projects/Gamma.md"}, wantErr: "already in the trash"},
+	})
 }
 
 func TestWriteLog(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "writes.jsonl")
-	cs, _ := connectVault(t, func(c *server.Config) { c.WriteLog = logFile })
-	mustCall(t, cs, "write", map[string]any{"path": "New.md", "content": "hello\n"})
-	mustCall(t, cs, "edit", map[string]any{"path": "New", "old": "hello", "new": "hi"})
-	mustCall(t, cs, "move", map[string]any{"from": "New", "to": "Newer"})
-	mustCall(t, cs, "delete", map[string]any{"path": "Newer"})
+	cs, dir := connectVault(t, func(c *server.Config) { c.WriteLog = logFile })
+	runSteps(t, cs, dir, []step{
+		{name: "write", tool: "write", args: map[string]any{"path": "New.md", "content": "hello\n"}},
+		{name: "edit", tool: "edit", args: map[string]any{"path": "New.md", "old": "hello", "new": "hi"}},
+		{name: "move", tool: "move", args: map[string]any{"from": "New.md", "to": "Newer.md"}},
+		{name: "delete", tool: "delete", args: map[string]any{"path": "Newer.md"}},
+	})
 	data, err := os.ReadFile(logFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	want := []string{
-		`"client":"test","tool":"write","path":"New.md","bytes_after":6}`,
-		`"tool":"edit","path":"New.md","bytes_before":6,"bytes_after":3}`,
-		`"tool":"move","path":"New.md","to":"Newer.md"}`,
-		`"tool":"delete","path":"Newer.md","to":".trash/Newer.md","bytes_before":3}`,
+	want := []struct{ name, suffix string }{
+		{"a created file has the client, no size before, and the size after", `"client":"test","tool":"write","path":"New.md","bytes_after":6}`},
+		{"an edit has both sizes", `"tool":"edit","path":"New.md","bytes_before":6,"bytes_after":3}`},
+		{"a move has the new path", `"tool":"move","path":"New.md","to":"Newer.md"}`},
+		{"a delete has the trash path and the size", `"tool":"delete","path":"Newer.md","to":".trash/Newer.md","bytes_before":3}`},
 	}
 	if len(lines) != len(want) {
-		t.Fatalf("log has %d lines:\n%s", len(lines), data)
+		t.Fatalf("log has %d lines, want %d:\n%s", len(lines), len(want), data)
 	}
 	for i, w := range want {
-		if !strings.HasSuffix(lines[i], w) {
-			t.Errorf("log line %d = %s, want suffix %s", i, lines[i], w)
-		}
+		t.Run(w.name, func(t *testing.T) {
+			if !strings.HasSuffix(lines[i], w.suffix) {
+				t.Errorf("log line %d = %s, want suffix %s", i, lines[i], w.suffix)
+			}
+		})
 	}
+}
 
+func TestWriteLogMustBeOutsideVault(t *testing.T) {
 	cfg, _ := server.LoadConfig("")
 	cfg.Vault = testvault.Make(t)
 	cfg.WriteLog = filepath.Join(cfg.Vault, "log.jsonl")
 	if _, err := server.New(cfg); err == nil || !strings.Contains(err.Error(), "outside the vault") {
-		t.Errorf("write_log inside the vault: %v", err)
+		t.Errorf("a write log inside the vault must be refused, got %v", err)
 	}
 }

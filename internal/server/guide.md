@@ -2,13 +2,15 @@
 
 The vault is a folder of Markdown notes. Tools return and take raw Markdown, nothing is rendered. The write tools (`edit`, `write`, `move`, `delete`) are missing when the server is read-only.
 
+The write tools take only the full path from the vault root, extension included, exactly as `read` and `search` show it: `Projects/Alpha.md`. Note names, `.`, `..`, empty parts, leading `/` and `\` are refused.
+
 ## Tools
 - `read(path)` — a note or file with line numbers and its etag. `path` is a vault path (`Folder/Note.md`) or a note name as written in `[[…]]` (`Note`). Long files: `offset` / `limit` in lines.
 - `edit(path, old, new, replace_all?, etag?)` — replace text, like a code editor: `old` is copied exactly from `read` (without line numbers) and must occur once, or set `replace_all`. Use it for every change to an existing note:
   - set a property: `old: "status: active"`, `new: "status: done"`; add one: `old: "tags: [project]\n"`, `new: "tags: [project]\ndue: 2026-12-31\n"`; remove one: its line in `old`, empty `new`;
   - add under a heading: `old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`.
-- `write(path, content, etag?)` — create a file (`.md` is added to a name without extension; folders are created). Overwriting an existing file needs the `etag` from your last `read` of it; prefer `edit`.
-- `move(from, to)` — rename (`to: "New name"`), move (`to: "Archive/"`) or both (`to: "Archive/New name.md"`). Links to the note are rewritten in every note, as Obsidian does. Never replaces an existing file.
+- `write(path, content, etag?)` — create a file; missing folders are created. Overwriting an existing file needs the `etag` from your last `read` of it; prefer `edit`.
+- `move(from, to)` — rename or move: `from: "Projects/Alpha.md", to: "Archive/Alpha v1.md"`; the extension stays the same. Links to the note are rewritten in every note, as Obsidian does. Never replaces an existing file.
 - `delete(path)` — move to the vault's trash folder; nothing is erased. Lists the notes whose links to it are now broken.
 - Writes are refused when they would leave the frontmatter invalid YAML, and when the file changed since the `etag` you pass. When a write fails, `read` the note again and retry.
 - `search(...)` — the only search tool. Combine any of:

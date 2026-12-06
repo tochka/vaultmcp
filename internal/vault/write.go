@@ -69,13 +69,42 @@ func (ix *Index) locate(p string) (real string, exists bool, err error) {
 	return real, true, nil
 }
 
-// checkWritable rejects paths that are not clean or that the server never
+// StrictPath validates a path for the write tools. Unlike CleanPath it fixes
+// nothing up: the path must be the full path from the vault root to the
+// file, extension included, with "/" between folders and no ".", ".." or
+// empty parts. It returns the path in NFC.
+func StrictPath(p string) (string, error) {
+	p = norm.NFC.String(p)
+	const form = "give the full path from the vault root, like Projects/Alpha.md"
+	switch {
+	case p == "":
+		return "", errors.New("empty path: " + form)
+	case strings.ContainsAny(p, "\\\x00"):
+		return "", fmt.Errorf("%q: use / between folders: %s", p, form)
+	case strings.HasPrefix(p, "/") || len(p) > 1 && p[1] == ':':
+		return "", fmt.Errorf("%q: absolute file system paths are not accepted: %s", p, form)
+	}
+	for _, part := range strings.Split(p, "/") {
+		switch {
+		case part == "" || part == "." || part == "..":
+			return "", fmt.Errorf("%q: no empty, \".\" or \"..\" parts allowed: %s", p, form)
+		case strings.TrimSpace(part) != part:
+			return "", fmt.Errorf("%q: a name starts or ends with a space", p)
+		}
+	}
+	if path.Ext(p) == "" {
+		return "", fmt.Errorf("%q has no extension: %s", p, form)
+	}
+	return p, nil
+}
+
+// checkWritable rejects paths that are not strict or that the server never
 // serves (dot folders, excluded folders).
 func (ix *Index) checkWritable(p string) error {
-	if c, err := CleanPath(p); err != nil {
+	if c, err := StrictPath(p); err != nil {
 		return err
 	} else if c != p {
-		return fmt.Errorf("%s: path is not clean", p)
+		return fmt.Errorf("%s: path is not in NFC", p)
 	}
 	if ix.opts.Hidden(p) {
 		return fmt.Errorf("%s: not accessible (hidden or excluded folder)", p)
