@@ -8,6 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/tochka/vaultmcp/internal/auth"
 	"github.com/tochka/vaultmcp/internal/vault"
 )
 
@@ -27,6 +28,24 @@ type Config struct {
 	// WriteLog is a file outside the vault where every write is appended as
 	// a JSON line. Unset means standard error.
 	WriteLog string `yaml:"write_log"`
+
+	HTTP HTTPConfig `yaml:"http"`
+	Auth AuthConfig `yaml:"auth"`
+}
+
+// HTTPConfig configures the http command.
+type HTTPConfig struct {
+	// Listen: addresses to listen on, such as 127.0.0.1:8080 behind a
+	// reverse proxy on the same host. Default 127.0.0.1:8080.
+	Listen []string `yaml:"listen"`
+	// TrustedProxies: reverse proxies whose X-Forwarded-For is believed when
+	// checking a token's from list. Default: none.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+}
+
+// AuthConfig holds the tokens of the HTTP mode.
+type AuthConfig struct {
+	Tokens []auth.Token `yaml:"tokens"`
 }
 
 // LoadConfig reads a YAML config; an empty path gives the defaults.
@@ -42,6 +61,12 @@ func LoadConfig(path string) (*Config, error) {
 		if err := dec.Decode(c); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+	}
+	if _, err := auth.NewSet(c.Auth.Tokens); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := auth.ParseNetworks(c.HTTP.TrustedProxies); err != nil {
+		return nil, fmt.Errorf("%s: http.trusted_proxies: %w", path, err)
 	}
 	if c.Instructions == nil {
 		c.Instructions = []string{"AGENTS.md", "CLAUDE.md"}

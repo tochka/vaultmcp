@@ -1,6 +1,8 @@
 // Command vaultmcp serves an Obsidian vault over MCP.
 //
 //	vaultmcp -vault ~/Notes                 # MCP over stdio
+//	vaultmcp -config vaultmcp.yaml http     # MCP over HTTP with tokens
+//	vaultmcp -config vaultmcp.yaml token create laptop -scope write
 //	vaultmcp -vault ~/Notes search '{"where": "file.hasTag(\"project\")"}'
 //	vaultmcp -vault ~/Notes read "Note name"
 //	vaultmcp -vault ~/Notes instructions    # what clients get on connect
@@ -16,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	_ "time/tzdata" // the timezone setting works where the system has no zone database (the scratch image)
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -36,11 +39,16 @@ func run() error {
 	configPath := flag.String("config", "", "YAML config file")
 	vaultPath := flag.String("vault", "", "vault folder (overrides the config)")
 	readOnly := flag.Bool("read-only", false, "leave out the write tools (edit, write, move, delete)")
+	listen := flag.String("listen", "", "http: comma-separated addresses to listen on (overrides the config)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: vaultmcp [-config file] [-vault dir] [serve | search JSON | read PATH | instructions | skills]\n")
+		fmt.Fprintf(os.Stderr, "usage: vaultmcp [-config file] [-vault dir] [serve | http | token create|revoke|list ... | search JSON | read PATH | instructions | skills]\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	args := flag.Args()
+	if len(args) > 0 && args[0] == "token" {
+		return tokenCmd(*configPath, args[1:])
+	}
 
 	cfg, err := server.LoadConfig(*configPath)
 	if err != nil {
@@ -51,6 +59,9 @@ func run() error {
 	}
 	if *readOnly {
 		cfg.ReadOnly = true
+	}
+	if *listen != "" {
+		cfg.HTTP.Listen = strings.Split(*listen, ",")
 	}
 	if cfg.Vault == "" {
 		return fmt.Errorf("no vault: pass -vault or set vault in the config")
@@ -64,7 +75,6 @@ func run() error {
 	}
 	defer srv.Close()
 
-	args := flag.Args()
 	cmd := "serve"
 	if len(args) > 0 {
 		cmd = args[0]
@@ -76,6 +86,11 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		return srv.MCP(version).Run(ctx, &mcp.StdioTransport{})
+	case "http":
+		if *configPath == "" {
+			return fmt.Errorf("http needs -config: the tokens live in the config file")
+		}
+		return serveHTTP(srv, cfg, *configPath)
 	case "search":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: search '<JSON request>'")

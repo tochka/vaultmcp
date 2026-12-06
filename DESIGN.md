@@ -54,6 +54,10 @@ trash: .trash
 # Indexed but left out of search unless asked for (default: templates folder + trash)
 hide_from_search: [Templates]
 
+http:                         # stage 3
+  listen: [127.0.0.1:8080]
+  trusted_proxies: [127.0.0.1]  # whose X-Forwarded-For counts for `from`
+
 auth:                         # stage 3
   tokens:                     # one token per client; only the sha256 is stored
     - name: claude-ai
@@ -189,6 +193,11 @@ In memory: thousands of notes are indexed in about a second, no database. Per no
 - A token never lives in a repository: `.mcp.json` holds only `${OBSIDIAN_MCP_TOKEN}`. In cloud environments, environment variables are visible to everyone who uses the environment — prefer a network secret or a connector there.
 - **Brute force is not a concern.** 256 bits is 2^256 ≈ 10^77 values. Even at a trillion attempts per second (over a network it is thousands) it would take ~10^57 years. Rate limits and IP bans save resources; they do not protect the key. The real risk is a leaked token, not a guessed one.
 - Token prefix `vmcp_…`: easy to find in logs and repositories, and to mask in the server's own log.
+- `token create/revoke` edit the config file (comments kept, written atomically, checked before replacing). The server re-reads it when it changes (at most once a second), so a revoke takes effect without a restart. If the file becomes invalid, every request is refused until it is fixed: a broken edit must not leave a revoked token working.
+- A wrong token and a right token from the wrong network get the same 401; the log tells them apart. Requests without a token are not counted as failures (that is how clients discover they need one); 20 failures in 10 minutes block an address for the rest of the window.
+- `from` is checked against the peer address, or, when the peer is a listed `trusted_proxies` entry (Caddy), against the first address in `X-Forwarded-For` counted from the right that is not a trusted proxy. Entries further left are written by the client and ignored.
+- A read token is served an MCP server without the write tools, and the write tools refuse a token without the write scope as a second line.
+- **Transport:** Streamable HTTP, stateless, with JSON responses. No session state to hijack or lose on restart, no long-lived streams, ordinary timeouts work. The server never sends anything unprompted, so it loses nothing.
 
 ### Layers: our code is not the first thing the internet sees
 A bug in our code should be a nuisance, not a disaster. From the outside in:
@@ -196,8 +205,8 @@ A bug in our code should be a nuisance, not a disaster. From the outside in:
 | Layer | What it does | Battle-tested by |
 |---|---|---|
 | 1. Address filter | The provider's firewall (in front of the VM) or `nftables` on the host: port 443 is open only to listed networks — Anthropic (`160.79.104.0/21`), your own networks, Devin (if its addresses are fixed). The rest of the internet cannot even connect. This narrows exposure; it is not authentication: every client of a listed network can reach the port | provider firewall / Linux kernel |
-| 2. TLS and token check before our code | Caddy gets a Let's Encrypt certificate and checks `Authorization`; without a valid token it answers 401 and our process never sees the request. Body size limits and timeouts live there too | Caddy |
-| 3. Our process in a cage | A static binary in a distroless image with no shell; non-root; **the container's system files** read-only (the binary cannot be replaced, no tools can be installed), **the vault folder** read-write — that is its job; `cap_drop: ALL`, `no-new-privileges`; **no outbound network** (the server needs none); memory and CPU limits | Docker / kernel |
+| 2. TLS and a token-shaped header before our code | Caddy gets a Let's Encrypt certificate and passes on only `/mcp` requests whose `Authorization` has the shape of a token (`Bearer vmcp_` + 43 characters); everything else gets 401 or 404 and our process never sees it. Body size limits and timeouts live there too. The token itself is checked by the first, small layer of our process (hash lookup, `from`, rate limit), before any MCP code | Caddy |
+| 3. Our process in a cage | A static binary in a `scratch` image: no shell, no files but the binary; non-root; **the container's system files** read-only (the binary cannot be replaced, no tools can be installed), **the vault folder** read-write — that is its job; `cap_drop: ALL`, `no-new-privileges`; **no outbound network** (the server needs none); memory and CPU limits | Docker / kernel |
 | 4. Rollback | Not the server's job: the sync system's version history (Obsidian Sync, git, Syncthing versioning). The server only keeps a write log that shows what to roll back and when | Obsidian Sync / git |
 
 Your own devices need not go through the internet at all: the server can listen on a second address in a Tailscale/WireGuard network that only your machines reach.
@@ -279,5 +288,5 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 ## 11. Stages
 1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts.
 2. ✅ **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Still to do: a trial run on a copy of a real vault.
-3. **HTTP server:** per-client tokens (scope, from), `token create/revoke` CLI, Docker image, HTTPS. Verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin.
+3. ✅ **HTTP server:** per-client tokens (scope, from), `token create/revoke/list` CLI, config reload, Docker image, Caddy for HTTPS (`deploy/`). Still to do by hand on a deployed server: verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin (open question 4).
 4. **OAuth 2.1** (external provider or built-in with GitHub sign-in) — when static tokens are not enough.

@@ -1,0 +1,21 @@
+# Caddy terminates TLS (Let's Encrypt) and passes on only requests that
+# carry a token of the right shape. The token itself is checked by vaultmcp.
+# Caddy does not log the Authorization header.
+
+{$DOMAIN} {
+	handle /mcp {
+		@token header_regexp Authorization ^[Bb]earer\s+vmcp_[A-Za-z0-9_-]{43}$
+		handle @token {
+			request_body {
+				max_size 16MB
+			}
+			reverse_proxy vaultmcp:8080
+		}
+		header WWW-Authenticate `Bearer realm="vaultmcp"`
+		respond "missing or malformed bearer token" 401
+	}
+	handle {
+		respond 404
+	}
+	log
+}

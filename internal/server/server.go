@@ -227,8 +227,13 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// MCP builds the MCP server.
+// MCP builds the MCP server, with the write tools unless the config is
+// read-only.
 func (s *Server) MCP(version string) *mcp.Server {
+	return s.mcpServer(version, !s.cfg.ReadOnly)
+}
+
+func (s *Server) mcpServer(version string, writeTools bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "vaultmcp", Version: version}, &mcp.ServerOptions{
 		Instructions: s.Instructions(),
 	})
@@ -254,7 +259,7 @@ func (s *Server) MCP(version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.searchTool)
 
-	if !s.cfg.ReadOnly {
+	if writeTools {
 		s.addWriteTools(srv)
 	}
 

@@ -1,0 +1,59 @@
+# vaultmcp behind Caddy (HTTPS with a Let's Encrypt certificate).
+#
+#   1. Point DNS for your domain at this host; open 80 and 443 only to the
+#      networks your clients use (see the README, "Remote mode").
+#   2. Set DOMAIN and VAULT below (or in a .env file next to this one).
+#   3. Create a token: see the README. The server refuses to start without one.
+#   4. docker compose up -d --build
+#
+# The vault is synced into VAULT by a separate process (Obsidian Headless,
+# git, Syncthing); vaultmcp knows nothing about it.
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"   # ACME HTTP challenge and redirect to HTTPS
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN, e.g. mcp.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [public, internal]
+
+  vaultmcp:
+    build: ..
+    image: vaultmcp:latest
+    restart: unless-stopped
+    # The owner of the vault files on the host, so that writes keep it.
+    user: "${VAULT_UID:-1000}:${VAULT_GID:-1000}"
+    volumes:
+      # A folder, not the file: `token create/revoke` replace the file, and
+      # a single-file mount would keep showing the old one.
+      - ./config:/config:ro
+      - ${VAULT:?set VAULT to the vault folder on this host}:/vault
+      - ./log:/log # the write log (write_log in the config)
+    # The cage (DESIGN.md §7): the image is read-only, no capabilities,
+    # no privilege escalation, no network but the one to Caddy.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 64
+
+networks:
+  public: {}
+  internal:
+    internal: true # no route to the internet
+    ipam:
+      config:
+        - subnet: 172.30.255.0/24 # matches http.trusted_proxies in config/vaultmcp.yaml
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

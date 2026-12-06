@@ -1,0 +1,15 @@
+# vaultmcp config for deploy/compose.yaml. Paths are inside the container.
+
+vault: /vault
+write_log: /log/writes.jsonl
+timezone: UTC
+
+http:
+  listen: [0.0.0.0:8080]
+  # Caddy's network in compose.yaml: its X-Forwarded-For is believed when
+  # checking a token's from list.
+  trusted_proxies: [172.30.255.0/24]
+
+# Created with `vaultmcp token create`; only hashes are kept here.
+auth:
+  tokens: []
