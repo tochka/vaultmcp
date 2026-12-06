@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-var timeZero time.Time
-
 func TestRelPath(t *testing.T) {
 	cases := []struct{ dir, target, want string }{
 		{"", "Home.md", "Home.md"},
@@ -40,21 +38,36 @@ func TestScanLinks(t *testing.T) {
 	}
 }
 
-func TestPlanMoveAmbiguousName(t *testing.T) {
-	a := parseNote("A/Note.md", "A/Note.md", []byte("x"), 1, timeZero, timeZero)
-	b := parseNote("B/Other.md", "B/Other.md", []byte("x"), 1, timeZero, timeZero)
-	src := parseNote("Src.md", "Src.md", []byte("[[Note]] and [[Other]]\n"), 1, timeZero, timeZero)
-	opts := &Options{}
-	s := newSnapshot([]*Note{a, b, src}, opts, nil)
-	// Renaming Other to Note makes the bare name ambiguous: the link to the
-	// renamed note gets its path, the other one keeps resolving as before.
-	plan := s.PlanMove("B/Other.md", "B/Note.md")
-	got := plan["Src.md"]
-	if got != "[[Note]] and [[B/Note]]\n" {
-		t.Errorf("plan = %q", got)
+func TestPlanMoveLinkFormats(t *testing.T) {
+	cases := []struct {
+		name     string // what is tested and the behaviour we expect
+		format   string // .obsidian/app.json newLinkFormat
+		from, to string
+		want     string // new content of Src/Src.md
+	}{
+		{"shortest: a rename that makes the name ambiguous gets the path, the other link keeps resolving as before",
+			"", "B/Other.md", "B/Note.md", "[[Note]] and [[B/Note]] and [[../A/Note]]\n"},
+		{"shortest: a unique new name stays a bare name",
+			"shortest", "B/Other.md", "C/Third.md", "[[Note]] and [[Third]] and [[../A/Note]]\n"},
+		{"absolute: the full path without .md is written",
+			"absolute", "B/Other.md", "C/Third.md", "[[Note]] and [[C/Third]] and [[../A/Note]]\n"},
+		{"relative: the path relative to the linking note is written",
+			"relative", "B/Other.md", "C/Third.md", "[[Note]] and [[../C/Third]] and [[../A/Note]]\n"},
+		{"relative: a relative wikilink to the moved note is rewritten, as a bare name when that resolves in the same folder",
+			"relative", "A/Note.md", "Src/Note.md", "[[Note]] and [[Other]] and [[Note]]\n"},
+		{"links that still resolve to the same note are not touched, so the note is not written",
+			"relative", "B/Other.md", "Src/Other.md", ""},
 	}
-	opts.LinkFormat = "absolute"
-	if got := s.PlanMove("B/Other.md", "C/Third.md")["Src.md"]; got != "[[Note]] and [[C/Third]]\n" {
-		t.Errorf("absolute plan = %q", got)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var zero time.Time
+			a := parseNote("A/Note.md", "A/Note.md", []byte("x"), 1, zero, zero)
+			b := parseNote("B/Other.md", "B/Other.md", []byte("x"), 1, zero, zero)
+			src := parseNote("Src/Src.md", "Src/Src.md", []byte("[[Note]] and [[Other]] and [[../A/Note]]\n"), 1, zero, zero)
+			s := newSnapshot([]*Note{a, b, src}, &Options{LinkFormat: c.format}, nil)
+			if got := s.PlanMove(c.from, c.to)["Src/Src.md"]; got != c.want {
+				t.Errorf("Src/Src.md = %q, want %q", got, c.want)
+			}
+		})
 	}
 }

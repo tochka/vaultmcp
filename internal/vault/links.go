@@ -220,11 +220,19 @@ func (s *Snapshot) linkText(sp linkSpan, orig, folder, target string) string {
 		}
 		return strings.NewReplacer("%", "%25", " ", "%20", "(", "%28", ")", "%29").Replace(rel)
 	}
-	if s.Opts.LinkFormat != "absolute" {
-		base := trim(path.Base(target))
-		if s.resolve(base, "", folder) == target {
-			return base
+	switch s.Opts.LinkFormat {
+	case "absolute":
+		return trim(target)
+	case "relative":
+		rel := trim(relPath(folder, target))
+		if !strings.Contains(rel, "/") && s.resolve(rel, "", folder) != target {
+			rel = "./" + rel
 		}
+		return rel
+	}
+	base := trim(path.Base(target))
+	if s.resolve(base, "", folder) == target {
+		return base
 	}
 	return trim(target)
 }

@@ -126,7 +126,7 @@ The server is a local process talking over stdio, so only programs you start can
 
 - Files are opened through Go's `os.Root`: nothing outside the vault folder can be read, symlinks included.
 - Dot folders (`.obsidian`, `.git`, `.trash`, …) and `exclude` folders cannot be read.
-- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every change is logged outside the vault, so you know what to roll back from your sync history.
+- Writes are atomic (a temporary file renamed over the note), refuse to overwrite a file changed since it was read, refuse frontmatter that is not valid YAML, and never erase: `delete` moves to the trash. Every change is logged outside the vault as a JSON line (refused calls too, at level WARN), so you know what to roll back from your sync history.
 - Regex uses RE2 (no catastrophic backtracking). Filter expressions run in a small interpreter with a step limit; nothing is ever evaluated as code.
 
 The remote mode will add per-client tokens, a network allowlist, TLS through a reverse proxy and a locked-down container. [DESIGN.md §7](DESIGN.md#7-authentication-and-security) explains the threat model.

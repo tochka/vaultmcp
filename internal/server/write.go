@@ -2,14 +2,12 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path"
 	"strings"
-	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -17,32 +15,51 @@ import (
 	"github.com/tochka/vaultmcp/internal/vault"
 )
 
-// writeLog appends one JSON line per change, outside the vault, so that it
-// is clear what to roll back from the sync history and when.
+// writeLog records every change as a JSON line (slog's JSON handler),
+// outside the vault, so that it is clear what to roll back from the sync
+// history and when. Refused writes are recorded too, at level WARN.
 type writeLog struct {
-	mu sync.Mutex
-	w  io.Writer
+	l *slog.Logger
+}
+
+func newWriteLog(w io.Writer) *writeLog {
+	return &writeLog{l: slog.New(slog.NewJSONHandler(w, nil))}
 }
 
 type logEntry struct {
-	Time   time.Time `json:"time"`
-	Client string    `json:"client,omitempty"`
-	Tool   string    `json:"tool"`
-	Path   string    `json:"path"`
-	To     string    `json:"to,omitempty"`
-	Before *int      `json:"bytes_before,omitempty"` // absent for a new file
-	After  *int      `json:"bytes_after,omitempty"`  // absent for a move
-	Note   string    `json:"note,omitempty"`
+	Client string
+	Tool   string
+	Path   string
+	To     string // the new path of a move or delete
+	Before *int   // size before; nil for a new file
+	After  *int   // size after; nil for a move
+	Note   string
 }
 
 func (l *writeLog) add(e logEntry) {
-	if l == nil || l.w == nil {
-		return
+	attrs := []slog.Attr{slog.String("tool", e.Tool), slog.String("path", e.Path)}
+	if e.Client != "" {
+		attrs = append([]slog.Attr{slog.String("client", e.Client)}, attrs...)
 	}
-	line, _ := json.Marshal(e)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.w.Write(append(line, '\n'))
+	if e.To != "" {
+		attrs = append(attrs, slog.String("to", e.To))
+	}
+	if e.Before != nil {
+		attrs = append(attrs, slog.Int("bytes_before", *e.Before))
+	}
+	if e.After != nil {
+		attrs = append(attrs, slog.Int("bytes_after", *e.After))
+	}
+	if e.Note != "" {
+		attrs = append(attrs, slog.String("note", e.Note))
+	}
+	l.l.LogAttrs(context.Background(), slog.LevelInfo, "change", attrs...)
+}
+
+// refused records a write tool call that changed nothing.
+func (l *writeLog) refused(client, tool string, err error) {
+	l.l.LogAttrs(context.Background(), slog.LevelWarn, "refused",
+		slog.String("client", client), slog.String("tool", tool), slog.String("error", err.Error()))
 }
 
 func intp(n int) *int { return &n }
@@ -80,30 +97,30 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 		Description: "Create a file, or overwrite one with the etag from your last read of it. " +
 			"path is the full path from the vault root, extension included. Prefer edit for changes to an existing note. Folders are created as needed.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
-	}, wrap(s.write))
+	}, wrap(s, "write", s.write))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "edit",
 		Description: "Replace text in a note, like a code editor's edit: old must occur exactly once (or set replace_all). " +
 			"Also edits frontmatter properties (old: 'status: active', new: 'status: done') and inserts under a heading " +
 			"(old: '## Log\\n', new: '## Log\\n- entry\\n'). Changes that leave the frontmatter invalid YAML are refused.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
-	}, wrap(s.edit))
+	}, wrap(s, "edit", s.edit))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "move",
 		Description: "Rename or move a note or file and rewrite the links to it in every note, as Obsidian does. " +
 			"from and to are full paths from the vault root. Never replaces an existing file.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
-	}, wrap(s.move))
+	}, wrap(s, "move", s.move))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "delete",
 		Description: "Move a note or file to the vault's trash folder (nothing is erased). " +
 			"Lists the notes that linked to it: those links are now broken.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), IdempotentHint: false, OpenWorldHint: ptr(false)},
-	}, wrap(s.delete))
+	}, wrap(s, "delete", s.delete))
 }
 
 // wrap turns a write implementation into a tool handler that knows the client.
-func wrap[A any](f func(client string, a A) (string, error)) mcp.ToolHandlerFor[A, any] {
+func wrap[A any](s *Server, tool string, f func(client string, a A) (string, error)) mcp.ToolHandlerFor[A, any] {
 	return func(_ context.Context, req *mcp.CallToolRequest, a A) (*mcp.CallToolResult, any, error) {
 		client := ""
 		if req != nil && req.Session != nil {
@@ -113,6 +130,7 @@ func wrap[A any](f func(client string, a A) (string, error)) mcp.ToolHandlerFor[
 		}
 		text, err := f(client, a)
 		if err != nil {
+			s.log.refused(client, tool, err)
 			return nil, nil, err
 		}
 		return textResult(text), nil, nil
@@ -162,7 +180,7 @@ func (s *Server) write(client string, a WriteArgs) (string, error) {
 	if err := s.ix.WriteFile(p, []byte(a.Content)); err != nil {
 		return "", err
 	}
-	e := logEntry{Time: s.now(), Client: client, Tool: "write", Path: p, After: intp(len(a.Content))}
+	e := logEntry{Client: client, Tool: "write", Path: p, After: intp(len(a.Content))}
 	verb := "Created"
 	if exists {
 		e.Before = intp(len(cur))
@@ -218,7 +236,7 @@ func (s *Server) edit(client string, a EditArgs) (string, error) {
 	if err := s.ix.WriteFile(p, []byte(updated)); err != nil {
 		return "", err
 	}
-	s.log.add(logEntry{Time: s.now(), Client: client, Tool: "edit", Path: p, Before: intp(len(content)), After: intp(len(updated))})
+	s.log.add(logEntry{Client: client, Tool: "edit", Path: p, Before: intp(len(content)), After: intp(len(updated))})
 	return fmt.Sprintf("Edited %s: %d replacement%s · etag %s", p, n, plural(n), vault.ETag([]byte(updated))), nil
 }
 
@@ -261,7 +279,7 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	if err := s.ix.Rename(from, to); err != nil {
 		return "", err
 	}
-	s.log.add(logEntry{Time: s.now(), Client: client, Tool: "move", Path: from, To: to})
+	s.log.add(logEntry{Client: client, Tool: "move", Path: from, To: to})
 
 	var updated, skipped []string
 	for _, p := range vault.SortedKeys(plan) {
@@ -283,7 +301,7 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 			skipped = append(skipped, dest)
 			continue
 		}
-		s.log.add(logEntry{Time: s.now(), Client: client, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
+		s.log.add(logEntry{Client: client, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
 		updated = append(updated, dest)
 	}
 
@@ -327,7 +345,7 @@ func (s *Server) delete(client string, a DeleteArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.log.add(logEntry{Time: s.now(), Client: client, Tool: "delete", Path: p, To: dest, Before: intp(len(cur))})
+	s.log.add(logEntry{Client: client, Tool: "delete", Path: p, To: dest, Before: intp(len(cur))})
 	out := fmt.Sprintf("Moved %s to the trash (%s).", p, dest)
 	if len(linked) > 0 {
 		out += fmt.Sprintf("\n%d note%s linked to it, those links are now broken: %s", len(linked), plural(len(linked)), strings.Join(linked, ", "))

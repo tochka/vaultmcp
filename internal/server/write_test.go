@@ -340,6 +340,7 @@ func TestWriteLog(t *testing.T) {
 		{name: "edit", tool: "edit", args: map[string]any{"path": "New.md", "old": "hello", "new": "hi"}},
 		{name: "move", tool: "move", args: map[string]any{"from": "New.md", "to": "Newer.md"}},
 		{name: "delete", tool: "delete", args: map[string]any{"path": "Newer.md"}},
+		{name: "refused write", tool: "write", args: map[string]any{"path": "../x.md", "content": "x"}, wantErr: ".."},
 	})
 	data, err := os.ReadFile(logFile)
 	if err != nil {
@@ -347,10 +348,11 @@ func TestWriteLog(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	want := []struct{ name, suffix string }{
-		{"a created file has the client, no size before, and the size after", `"client":"test","tool":"write","path":"New.md","bytes_after":6}`},
+		{"a created file is an INFO change with the client, no size before, and the size after", `"level":"INFO","msg":"change","client":"test","tool":"write","path":"New.md","bytes_after":6}`},
 		{"an edit has both sizes", `"tool":"edit","path":"New.md","bytes_before":6,"bytes_after":3}`},
 		{"a move has the new path", `"tool":"move","path":"New.md","to":"Newer.md"}`},
 		{"a delete has the trash path and the size", `"tool":"delete","path":"Newer.md","to":".trash/Newer.md","bytes_before":3}`},
+		{"a refused call is a WARN with the error", `"level":"WARN","msg":"refused","client":"test","tool":"write","error":"\"../x.md\": no empty, \".\" or \"..\" parts allowed: give the full path from the vault root, like Projects/Alpha.md"}`},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("log has %d lines, want %d:\n%s", len(lines), len(want), data)

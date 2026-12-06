@@ -31,8 +31,10 @@ type Options struct {
 	Types        map[string]string
 	// MaxAge is how old the index may get before a request triggers a re-scan.
 	MaxAge time.Duration
-	// LinkFormat is how new links are written when move rewrites them:
-	// "shortest" (default) or "absolute", from .obsidian/app.json.
+	// LinkFormat is how move writes a link it has to rewrite, from
+	// .obsidian/app.json newLinkFormat: "shortest" (default), "relative" or
+	// "absolute". Agents always see full paths; this is only what goes into
+	// the notes, so they look as if Obsidian had written them.
 	LinkFormat string
 }
 
@@ -294,6 +296,14 @@ func (s *Snapshot) resolve(target, relFolder, sourceFolder string) string {
 	t := strings.TrimPrefix(norm.NFC.String(strings.TrimSpace(target)), "/")
 	if t == "" {
 		return ""
+	}
+	if relFolder == "" && (strings.HasPrefix(t, "./") || strings.HasPrefix(t, "../")) {
+		// A wikilink written as a relative path ("Relative path to file"
+		// in Obsidian's settings) is relative to the linking note.
+		relFolder = sourceFolder
+		if relFolder == "" {
+			relFolder = "."
+		}
 	}
 	ft := foldKey(t)
 	ft = strings.TrimSuffix(ft, ".md")

@@ -76,7 +76,7 @@ func TestInstructionsAndPrimitives(t *testing.T) {
 	ctx := context.Background()
 
 	instr := cs.InitializeResult().Instructions
-	for _, want := range []string{"Bases filter", "Keep notes short.", "note-taking (skill://note-taking) — How to write notes."} {
+	for _, want := range []string{"Bases expression language", "vault://guide", "Keep notes short.", "note-taking (skill://note-taking) — How to write notes."} {
 		if !strings.Contains(instr, want) {
 			t.Errorf("instructions lack %q:\n%s", want, instr)
 		}

@@ -36,12 +36,16 @@ const (
 
 // Server holds the index and the vault-provided context.
 type Server struct {
-	cfg    *Config
-	ix     *vault.Index
-	now    func() time.Time
-	instr  string // path of the instructions file, "" if none
-	skill  []Skill
-	wmu    sync.Mutex // serialises writes
+	cfg   *Config
+	ix    *vault.Index
+	now   func() time.Time
+	instr string // path of the instructions file, "" if none
+	skill []Skill
+	// wmu makes each write tool call one step: its checks (etag, existence,
+	// the link plan of a move) and the writes based on them. vault.Index
+	// locks only around single operations, so two calls could otherwise both
+	// pass their checks and then overwrite each other.
+	wmu    sync.Mutex
 	log    *writeLog
 	closer io.Closer
 }
@@ -55,7 +59,7 @@ func (s *Server) Close() error {
 }
 
 // SetLogOutput sends the write log to w (tests, the CLI).
-func (s *Server) SetLogOutput(w io.Writer) { s.log.w = w }
+func (s *Server) SetLogOutput(w io.Writer) { s.log = newWriteLog(w) }
 
 // openWriteLog opens the write log for appending. It must lie outside the
 // vault: a log inside would be synced, searched and writable by agents.
@@ -96,13 +100,13 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, ix: ix, now: time.Now, log: &writeLog{w: os.Stderr}}
+	s := &Server{cfg: cfg, ix: ix, now: time.Now, log: newWriteLog(os.Stderr)}
 	if cfg.WriteLog != "" && !cfg.ReadOnly {
 		f, err := openWriteLog(cfg.WriteLog, cfg.Vault)
 		if err != nil {
 			return nil, err
 		}
-		s.log.w = f
+		s.log = newWriteLog(f)
 		s.closer = f
 	}
 	fsys := ix.Root().FS()
@@ -198,14 +202,11 @@ func skillURI(name string, file string) string {
 // Instructions composes the text sent in the MCP initialize response.
 func (s *Server) Instructions() string {
 	var b strings.Builder
+	// Each tool describes itself in tools/list; this only adds what spans
+	// the tools, so nothing here needs to change with read-only mode.
 	b.WriteString("This server gives access to an Obsidian vault: Markdown notes, returned raw. ")
-	b.WriteString("Tools: read(path) for a note or file; search(text, where, regex, fields, sort, group_by) for everything else — ")
-	b.WriteString("text works like Obsidian search, `where` is an Obsidian Bases filter expression such as 'file.hasTag(\"project\") && status == \"done\"'. ")
-	if !s.cfg.ReadOnly {
-		b.WriteString("To change notes: edit(path, old, new) for changes, properties included; write(path, content) to create a file; ")
-		b.WriteString("move(from, to) to rename or move with links updated; delete(path) to move to the trash. ")
-	}
-	b.WriteString("Full reference: resource vault://guide.\n")
+	b.WriteString("Paths are full paths from the vault root, as read and search show them (Projects/Alpha.md). ")
+	b.WriteString("search filters use the Obsidian Bases expression language: read resource vault://guide before writing one.\n")
 	if s.instr != "" {
 		if data, err := fs.ReadFile(s.ix.Root().FS(), s.instr); err == nil {
 			fmt.Fprintf(&b, "\n# How this vault is kept (%s)\n\n", s.instr)
@@ -245,8 +246,11 @@ func (s *Server) MCP(version string) *mcp.Server {
 		Description: "Search the vault. Combine text (Obsidian-style words: substrings, all required, \"phrase\", -exclude), " +
 			"regex (RE2, per line), where (Obsidian Bases filter expression or {and|or|not: [...]}), " +
 			"fields (properties or expressions to show), sort, group_by (counts instead of a list). " +
-			"Also lists folders (where: 'file.inFolder(\"X\")'), tags (group_by: \"file.tags\"), property values (group_by: \"status\") and backlinks (where: 'file.hasLink(link(\"Note\"))'). " +
-			"The templates folder is skipped unless included. Expression reference: resource vault://guide.",
+			"In expressions each note is checked in turn: a bare name (status) is a frontmatter property of that note, " +
+			"and file is the note itself: file.path, file.folder, file.tags (tags without #), file.links (notes it links to), file.backlinks (notes linking to it), file.mtime. " +
+			"So: list a folder with where: 'file.inFolder(\"Projects\")'; count tags with group_by: \"file.tags\"; " +
+			"values of a property with group_by: \"status\"; notes linking to Note with where: 'file.hasLink(link(\"Note\"))'. " +
+			"The templates folder is skipped unless included. Full expression reference: resource vault://guide.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.searchTool)
 

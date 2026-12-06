@@ -16,7 +16,7 @@ import (
 
 type Request struct {
 	Text    string    `json:"text,omitempty" jsonschema:"Words to find, like Obsidian search: case-insensitive substrings, all required; \"exact phrase\"; -word excludes. Matches the note name and content."`
-	Where   any       `json:"where,omitempty" jsonschema:"Filter in the Obsidian Bases expression language: a string such as 'file.hasTag(\"project\") && status == \"done\"', or the YAML/JSON filter object Bases uses: {and|or|not: [...]}."`
+	Where   any       `json:"where,omitempty" jsonschema:"Filter in the Obsidian Bases expression language, evaluated for each note: a bare name (status) is that note's frontmatter property; file is the note itself (file.path, file.folder, file.tags, file.links, file.backlinks, file.mtime) with tests file.hasTag(\"t\"), file.inFolder(\"F\"), file.hasLink(link(\"Note\")) (links to Note), file.hasProperty(\"p\"). Example: 'file.hasTag(\"project\") && status == \"done\"'. Also accepts the filter object of a .base file: {and|or|not: [...]}. Reference: resource vault://guide."`
 	Regex   string    `json:"regex,omitempty" jsonschema:"RE2 regular expression matched line by line; returns matching lines with line numbers. Use (?i) for case-insensitive."`
 	Fields  []string  `json:"fields,omitempty" jsonschema:"Values to return per note: property names (status) or expressions (file.mtime, file.backlinks.length). Prefix with 'label = ' to name a long expression: 'last = file.section(\"Log\").dates().max()'."`
 	Sort    []SortKey `json:"sort,omitempty" jsonschema:"Sort keys, as in Bases: [{property: \"start\", direction: \"DESC\"}]. property may be any expression."`
