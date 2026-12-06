@@ -342,7 +342,7 @@ func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Serv
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
 			"Use offset and limit (in lines) for long files. " +
-			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; other binary files only as their type and size. " +
+			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; a PDF as the text of its pages (offset and limit then count pages); other binary files only as their type and size. " +
 			"A folder path (Projects or Projects/) lists the folder instead, and \"\" lists the vault root: " +
 			"subfolders with the number of notes inside, files with their tags; offset and limit then count entries.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
@@ -520,8 +520,8 @@ func readFile(snap *vault.Snapshot, a ReadArgs) (string, readTarget, error) {
 			return "", readTarget{}, fmt.Errorf("%s: not found (give a vault path like Folder/Note.md or a note name)", a.Path)
 		}
 		if !utf8.Valid(data) {
-			text, img := readBinary(clean, data)
-			return text, readTarget{path: clean, image: img}, nil
+			text, img, err := readBinary(clean, data, a)
+			return text, readTarget{path: clean, image: img}, err
 		}
 		content, p, etag = string(data), clean, vault.ETag(data)
 	}

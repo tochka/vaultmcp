@@ -23,7 +23,10 @@ func TestReadAttachment(t *testing.T) {
 		name     string
 		file     string
 		data     []byte
+		args     map[string]any // read arguments besides path
 		wantText []string
+		denyText []string
+		wantErr  string
 		wantMIME string // "" means no image in the result
 		wantW    int    // size of the returned image, when checked
 		wantH    int
@@ -69,9 +72,27 @@ func TestReadAttachment(t *testing.T) {
 		{name: "a broken image returns only a description",
 			file: "Files/broken.png", data: []byte("\x89PNG\r\n\x1a\n\x00\x01"),
 			wantText: []string{"image/png", "Cannot be decoded"}},
-		{name: "a PDF returns its type and size only",
-			file: "Files/doc.pdf", data: []byte("%PDF-1.7\n\xe2\xe3\xcf\xd3\n1 0 obj\n"),
-			wantText: []string{"Files/doc.pdf · application/pdf · 22 B", "only its type and size"}},
+		{name: "a PDF returns the text of its pages, Cyrillic included",
+			file: "Files/text.pdf", data: testdata(t, "text.pdf"),
+			wantText: []string{"Files/text.pdf · application/pdf · 24 KB · pages 1–2 of 2\n",
+				"--- page 1\nОтчёт за квартал\nВстреча с командой прошла хорошо.\n--- page 2\nSecond page\nЁлка на складе.\n"}},
+		{name: "a long PDF stops after 20 pages and says where to go on",
+			file: "Files/long.pdf", data: testdata(t, "long.pdf"),
+			wantText: []string{"pages 1–20 of 25 (more pages follow: read again with offset 21)", "--- page 20\nPage number 20\n"},
+			denyText: []string{"page 21"}},
+		{name: "offset and limit count pages in a PDF",
+			file: "Files/long.pdf", data: testdata(t, "long.pdf"), args: map[string]any{"offset": 24, "limit": 5},
+			wantText: []string{"pages 24–25 of 25\n", "--- page 24\nPage number 24\n--- page 25\nPage number 25\n"},
+			denyText: []string{"page 23", "offset 26"}},
+		{name: "an offset past the last page is an error",
+			file: "Files/long.pdf", data: testdata(t, "long.pdf"), args: map[string]any{"offset": 26},
+			wantErr: "Files/long.pdf has 25 pages, offset 26 is past the end"},
+		{name: "a PDF of scanned images says it has no text layer",
+			file: "Files/scan.pdf", data: testdata(t, "scan.pdf"),
+			wantText: []string{"pages 1–1 of 1", "no text layer"}},
+		{name: "a broken PDF says the text cannot be extracted",
+			file: "Files/broken.pdf", data: []byte("%PDF-1.7\n\xe2\xe3\xcf\xd3\n1 0 obj\n"),
+			wantText: []string{"Files/broken.pdf · application/pdf · 22 B", "Cannot extract text"}},
 		{name: "an unknown binary is application/octet-stream",
 			file: "Files/blob.bin", data: []byte{0, 1, 2, 0xff, 0xfe},
 			wantText: []string{"Files/blob.bin · application/octet-stream · 5 B"}},
@@ -84,14 +105,32 @@ func TestReadAttachment(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "read", Arguments: map[string]any{"path": c.file}})
-			if err != nil || res.IsError {
-				t.Fatalf("read %s: %v %+v", c.file, err, res)
+			args := map[string]any{"path": c.file}
+			for k, v := range c.args {
+				args[k] = v
+			}
+			res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "read", Arguments: args})
+			if err != nil {
+				t.Fatalf("read %s: %v", c.file, err)
 			}
 			text := res.Content[0].(*mcp.TextContent).Text
+			if c.wantErr != "" {
+				if !res.IsError || !strings.Contains(text, c.wantErr) {
+					t.Errorf("want error %q, got:\n%s", c.wantErr, text)
+				}
+				return
+			}
+			if res.IsError {
+				t.Fatalf("read %s failed: %s", c.file, text)
+			}
 			for _, w := range c.wantText {
 				if !strings.Contains(text, w) {
 					t.Errorf("text lacks %q:\n%s", w, text)
+				}
+			}
+			for _, d := range c.denyText {
+				if strings.Contains(text, d) {
+					t.Errorf("text has %q:\n%s", d, text)
 				}
 			}
 			if c.wantMIME == "" {

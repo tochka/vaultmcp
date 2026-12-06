@@ -45,13 +45,23 @@ func fileType(name string, data []byte) string {
 }
 
 // readBinary answers read for a file that is not text: an image for the
-// formats the model can see, otherwise a description of the file.
-func readBinary(p string, data []byte) (string, *mcp.ImageContent) {
+// formats the model can see, the text of a PDF, otherwise a description of
+// the file.
+func readBinary(p string, data []byte, a ReadArgs) (string, *mcp.ImageContent, error) {
 	typ := fileType(p, data)
 	header := fmt.Sprintf("%s · %s · %s", p, typ, humanSize(len(data)))
-	if !imageTypes[typ] {
-		return header + "\nA binary file: read returns only its type and size.\n", nil
+	if typ == "application/pdf" {
+		text, err := readPDF(p, header, data, a)
+		return text, nil, err
 	}
+	if !imageTypes[typ] {
+		return header + "\nA binary file: read returns only its type and size.\n", nil, nil
+	}
+	text, img := readImage(header, typ, data)
+	return text, img, nil
+}
+
+func readImage(header, typ string, data []byte) (string, *mcp.ImageContent) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return header + fmt.Sprintf("\nCannot be decoded: %v\n", err), nil
