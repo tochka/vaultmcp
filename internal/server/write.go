@@ -266,7 +266,7 @@ func plural(n int) string {
 func (s *Server) move(client string, a MoveArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	snap, err := s.ix.Fresh()
+	snap, err := s.fresh()
 	if err != nil {
 		return "", err
 	}
@@ -390,7 +390,7 @@ func (s *Server) moveFolder(client string, snap *vault.Snapshot, from, toArg str
 func (s *Server) delete(client string, a DeleteArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	snap, err := s.ix.Fresh()
+	snap, err := s.fresh()
 	if err != nil {
 		return "", err
 	}

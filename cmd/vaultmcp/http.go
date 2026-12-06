@@ -18,17 +18,13 @@ import (
 	"github.com/tochka/vaultmcp/internal/server"
 )
 
-func serveHTTP(srv *server.Server, cfg *server.Config, configPath string) error {
+func serveHTTP(srv *server.Server, cfg *server.Config, cf *server.ConfigFile, configPath string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
-	tokens, err := server.NewTokenFile(configPath)
-	if err != nil {
-		return err
-	}
-	if set, _ := tokens.Get(); set.Len() == 0 {
+	if set, _ := cf.Tokens(); set.Len() == 0 {
 		return fmt.Errorf("%s has no tokens: create one with `vaultmcp -config %s token create <name>`", configPath, configPath)
 	}
-	h, err := srv.HTTPHandler(version, tokens.Get, logger)
+	h, err := srv.HTTPHandler(version, cf.Tokens, logger)
 	if err != nil {
 		return err
 	}
