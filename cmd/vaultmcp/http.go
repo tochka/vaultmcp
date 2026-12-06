@@ -71,7 +71,7 @@ func serveHTTP(srv *server.Server, cfg *server.Config, cf *server.ConfigFile, co
 }
 
 func tokenCmd(configPath string, args []string) error {
-	usage := "usage: vaultmcp [-config file] token create NAME [-scope read|write] [-from CIDR,...] | token revoke NAME | token list"
+	usage := "usage: vaultmcp [-config file] token create NAME [-scope read|write] [-from CIDR,...] [-write-paths FOLDER,...] | token revoke NAME | token list"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -80,6 +80,7 @@ func tokenCmd(configPath string, args []string) error {
 		fs := flag.NewFlagSet("token create", flag.ContinueOnError)
 		scope := fs.String("scope", auth.ScopeRead, "read or write")
 		from := fs.String("from", "", "comma-separated networks the token is accepted from (default: any)")
+		writePaths := fs.String("write-paths", "", "comma-separated folders a write token may change (default: the whole vault)")
 		name, err := parseNamed(fs, args[1:])
 		if err != nil {
 			return fmt.Errorf("%w\n%s", err, usage)
@@ -100,11 +101,20 @@ func tokenCmd(configPath string, args []string) error {
 				return fmt.Errorf("-from: %w", err)
 			}
 		}
+		if *writePaths != "" {
+			t.WritePaths = strings.Split(*writePaths, ",")
+			for i := range t.WritePaths {
+				t.WritePaths[i] = strings.TrimSpace(t.WritePaths[i])
+			}
+		}
 		token, hash, err := auth.NewToken()
 		if err != nil {
 			return err
 		}
 		t.Hash = hash
+		if _, err := auth.NewSet([]auth.Token{t}); err != nil {
+			return err
+		}
 		if configPath != "" {
 			if err := server.AddToken(configPath, t); err != nil {
 				return err
@@ -114,6 +124,9 @@ func tokenCmd(configPath string, args []string) error {
 			fmt.Fprintf(os.Stderr, "No -config given: add this to auth.tokens in your config:\n\n  - name: %s\n    hash: %s\n    scope: %s\n", name, hash, *scope)
 			if len(t.From) > 0 {
 				fmt.Fprintf(os.Stderr, "    from: [%s]\n", strings.Join(t.From, ", "))
+			}
+			if len(t.WritePaths) > 0 {
+				fmt.Fprintf(os.Stderr, "    write_paths: [%s]\n", strings.Join(t.WritePaths, ", "))
 			}
 			fmt.Fprintln(os.Stderr)
 		}

@@ -74,7 +74,7 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 // wrap turns a write implementation into a tool handler that knows the
 // client (see callClient) and logs refused calls; the implementation logs
 // each change it makes.
-func wrap[A any](s *Server, tool string, f func(client string, a A) (string, error)) mcp.ToolHandlerFor[A, any] {
+func wrap[A any](s *Server, tool string, f func(c caller, a A) (string, error)) mcp.ToolHandlerFor[A, any] {
 	return func(_ context.Context, req *mcp.CallToolRequest, a A) (*mcp.CallToolResult, any, error) {
 		client, token := callClient(req)
 		// Read tokens are served without the write tools; this is a second
@@ -84,7 +84,7 @@ func wrap[A any](s *Server, tool string, f func(client string, a A) (string, err
 			s.log.refused(client, tool, err)
 			return nil, nil, err
 		}
-		text, err := f(client, a)
+		text, err := f(caller{name: client, writePaths: auth.WritePaths(token)}, a)
 		if err != nil {
 			s.log.refused(client, tool, err)
 			return nil, nil, err
@@ -111,11 +111,14 @@ func checkFrontmatter(before, after string, existed bool) error {
 	return err
 }
 
-func (s *Server) write(client string, a WriteArgs) (string, error) {
+func (s *Server) write(c caller, a WriteArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	p, err := vault.StrictPath(a.Path)
 	if err != nil {
+		return "", err
+	}
+	if err := s.writable(c, p); err != nil {
 		return "", err
 	}
 	cur, exists, err := s.ix.ReadCurrent(p)
@@ -133,10 +136,14 @@ func (s *Server) write(client string, a WriteArgs) (string, error) {
 	if err := checkFrontmatter(string(cur), a.Content, exists); err != nil {
 		return "", fmt.Errorf("%s: %w; nothing written", p, err)
 	}
+	if err := s.checkVolume(c.name, !exists, len(a.Content)); err != nil {
+		return "", err
+	}
 	if err := s.ix.WriteFile(p, []byte(a.Content)); err != nil {
 		return "", err
 	}
-	e := logEntry{Client: client, Tool: "write", Path: p, After: intp(len(a.Content))}
+	s.countVolume(c.name, !exists, len(a.Content))
+	e := logEntry{Client: c.name, Tool: "write", Path: p, After: intp(len(a.Content))}
 	verb := "Created"
 	if exists {
 		e.Before = intp(len(cur))
@@ -146,11 +153,14 @@ func (s *Server) write(client string, a WriteArgs) (string, error) {
 	return fmt.Sprintf("%s %s · etag %s", verb, p, vault.ETag([]byte(a.Content))), nil
 }
 
-func (s *Server) edit(client string, a EditArgs) (string, error) {
+func (s *Server) edit(c caller, a EditArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	p, err := vault.StrictPath(a.Path)
 	if err != nil {
+		return "", err
+	}
+	if err := s.writable(c, p); err != nil {
 		return "", err
 	}
 	data, exists, err := s.ix.ReadCurrent(p)
@@ -189,10 +199,14 @@ func (s *Server) edit(client string, a EditArgs) (string, error) {
 	if err := checkFrontmatter(content, updated, true); err != nil {
 		return "", fmt.Errorf("%s: %w; nothing written", p, err)
 	}
+	if err := s.checkVolume(c.name, false, len(updated)); err != nil {
+		return "", err
+	}
 	if err := s.ix.WriteFile(p, []byte(updated)); err != nil {
 		return "", err
 	}
-	s.log.change(logEntry{Client: client, Tool: "edit", Path: p, Before: intp(len(content)), After: intp(len(updated))})
+	s.countVolume(c.name, false, len(updated))
+	s.log.change(logEntry{Client: c.name, Tool: "edit", Path: p, Before: intp(len(content)), After: intp(len(updated))})
 	return fmt.Sprintf("Edited %s: %d replacement%s · etag %s", p, n, plural(n), vault.ETag([]byte(updated))), nil
 }
 
@@ -203,7 +217,7 @@ func plural(n int) string {
 	return "s"
 }
 
-func (s *Server) move(client string, a MoveArgs) (string, error) {
+func (s *Server) move(c caller, a MoveArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	snap, err := s.fresh()
@@ -212,7 +226,7 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	}
 	if dir, err := vault.StrictFolderPath(a.From); err == nil {
 		if s.ix.IsFolderOnDisk(dir) {
-			return s.moveFolder(client, snap, dir, a.To)
+			return s.moveFolder(c, snap, dir, a.To)
 		}
 		if path.Ext(dir) == "" {
 			return "", fmt.Errorf("%q is not a folder and has no extension: give an existing folder or the full path of a file from the vault root, like Projects/Alpha.md", dir)
@@ -238,16 +252,22 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	if to == from {
 		return "", fmt.Errorf("%s: already at that path", from)
 	}
+	if err := s.writable(c, from); err != nil {
+		return "", err
+	}
+	if err := s.writable(c, to); err != nil {
+		return "", err
+	}
 
 	plan := snap.PlanMove(from, to)
 	if err := s.ix.Rename(from, to); err != nil {
 		return "", err
 	}
-	s.log.change(logEntry{Client: client, Tool: "move", Path: from, To: to})
+	s.log.change(logEntry{Client: c.name, Tool: "move", Path: from, To: to})
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Moved %s → %s.", from, to)
-	s.rewriteLinks(&b, client, snap, plan, map[string]string{from: to}, to)
+	s.rewriteLinks(&b, c, snap, plan, map[string]string{from: to}, to)
 	if !isNote {
 		b.WriteString("\nLinks to files other than notes are not rewritten: search for the old name and edit them.")
 	}
@@ -258,12 +278,16 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 // plan is keyed by the paths before the move, moves maps old paths to new.
 // A note that changed since the plan was made is skipped, not overwritten.
 // It reports both lists to b.
-func (s *Server) rewriteLinks(b *strings.Builder, client string, snap *vault.Snapshot, plan, moves map[string]string, to string) {
+func (s *Server) rewriteLinks(b *strings.Builder, c caller, snap *vault.Snapshot, plan, moves map[string]string, to string) {
 	var updated, skipped []string
 	for _, p := range vault.SortedKeys(plan) {
 		dest := p
 		if d, ok := moves[p]; ok {
 			dest = d
+		}
+		if s.writable(c, dest) != nil {
+			skipped = append(skipped, dest)
+			continue
 		}
 		cur, exists, err := s.ix.ReadCurrent(dest)
 		if err != nil || !exists || vault.ETag(cur) != snap.Note(p).ETag {
@@ -279,26 +303,32 @@ func (s *Server) rewriteLinks(b *strings.Builder, client string, snap *vault.Sna
 			skipped = append(skipped, dest)
 			continue
 		}
-		s.log.change(logEntry{Client: client, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
+		s.log.change(logEntry{Client: c.name, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
 		updated = append(updated, dest)
 	}
 	if len(updated) > 0 {
 		fmt.Fprintf(b, "\nUpdated links in %d note%s: %s", len(updated), plural(len(updated)), strings.Join(updated, ", "))
 	}
 	if len(skipped) > 0 {
-		fmt.Fprintf(b, "\nCould not update links in (changed meanwhile or would break the frontmatter; fix by hand): %s", strings.Join(skipped, ", "))
+		fmt.Fprintf(b, "\nCould not update links in (changed meanwhile, would break the frontmatter, or not changeable by this client; fix by hand): %s", strings.Join(skipped, ", "))
 	}
 }
 
 // moveFolder moves a whole folder in one rename and rewrites the links to
 // every note in it.
-func (s *Server) moveFolder(client string, snap *vault.Snapshot, from, toArg string) (string, error) {
+func (s *Server) moveFolder(c caller, snap *vault.Snapshot, from, toArg string) (string, error) {
 	to, err := vault.StrictFolderPath(toArg)
 	if err != nil {
 		return "", err
 	}
 	if to == from {
 		return "", fmt.Errorf("%s: already at that path", from)
+	}
+	if err := s.folderWritable(c, from); err != nil {
+		return "", err
+	}
+	if err := s.folderWritable(c, to); err != nil {
+		return "", err
 	}
 	moves := map[string]string{}
 	for _, n := range snap.NotesUnder(from) {
@@ -312,7 +342,7 @@ func (s *Server) moveFolder(client string, snap *vault.Snapshot, from, toArg str
 	others := 0
 	for _, f := range files {
 		dest := to + strings.TrimPrefix(f, from)
-		s.log.change(logEntry{Client: client, Tool: "move", Path: f, To: dest, Note: "folder " + from + " → " + to})
+		s.log.change(logEntry{Client: c.name, Tool: "move", Path: f, To: dest, Note: "folder " + from + " → " + to})
 		if _, ok := moves[f]; !ok {
 			others++
 		}
@@ -320,14 +350,14 @@ func (s *Server) moveFolder(client string, snap *vault.Snapshot, from, toArg str
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Moved folder %s/ → %s/ (%d file%s, %d note%s).", from, to, len(files), plural(len(files)), len(moves), plural(len(moves)))
-	s.rewriteLinks(&b, client, snap, plan, moves, to+"/")
+	s.rewriteLinks(&b, c, snap, plan, moves, to+"/")
 	if others > 0 {
 		b.WriteString("\nLinks to files other than notes are not rewritten: search for the old paths and edit them.")
 	}
 	return b.String(), nil
 }
 
-func (s *Server) delete(client string, a DeleteArgs) (string, error) {
+func (s *Server) delete(c caller, a DeleteArgs) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	snap, err := s.fresh()
@@ -336,6 +366,9 @@ func (s *Server) delete(client string, a DeleteArgs) (string, error) {
 	}
 	p, err := vault.StrictPath(a.Path)
 	if err != nil {
+		return "", err
+	}
+	if err := s.writable(c, p); err != nil {
 		return "", err
 	}
 	cur, exists, err := s.ix.ReadCurrent(p)
@@ -353,7 +386,7 @@ func (s *Server) delete(client string, a DeleteArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.log.change(logEntry{Client: client, Tool: "delete", Path: p, To: dest, Before: intp(len(cur))})
+	s.log.change(logEntry{Client: c.name, Tool: "delete", Path: p, To: dest, Before: intp(len(cur))})
 	out := fmt.Sprintf("Moved %s to the trash (%s).", p, dest)
 	if len(linked) > 0 {
 		out += fmt.Sprintf("\n%d note%s linked to it, those links are now broken: %s", len(linked), plural(len(linked)), strings.Join(linked, ", "))
