@@ -137,28 +137,41 @@ func (s *Snapshot) resolveSpan(sp linkSpan, folder string) string {
 // new content of each such note, keyed by its current path (from for the
 // moved note itself). Links that resolved to nothing are left alone.
 func (s *Snapshot) PlanMove(from, to string) map[string]string {
-	moved := s.byPath[from]
-	if moved == nil {
+	if s.byPath[from] == nil {
 		return nil
 	}
-	c := *moved
-	c.Path = to
-	c.Name = path.Base(to)
-	c.Basename = strings.TrimSuffix(c.Name, path.Ext(c.Name))
-	c.Folder = ""
-	if dir := path.Dir(to); dir != "." {
-		c.Folder = dir
+	return s.PlanMoves(map[string]string{from: to})
+}
+
+// PlanMoves is PlanMove for several notes moving at once, such as the notes
+// of a moved folder: moves maps each current path to its new one.
+func (s *Snapshot) PlanMoves(moves map[string]string) map[string]string {
+	moved := map[*Note]*Note{}
+	for from, to := range moves {
+		n := s.byPath[from]
+		if n == nil {
+			continue
+		}
+		c := *n
+		c.Path = to
+		c.Name = path.Base(to)
+		c.Basename = strings.TrimSuffix(c.Name, path.Ext(c.Name))
+		c.Folder = ""
+		if dir := path.Dir(to); dir != "." {
+			c.Folder = dir
+		}
+		moved[n] = &c
 	}
 	notes := make([]*Note, len(s.Notes))
 	for i, n := range s.Notes {
 		notes[i] = n
-		if n == moved {
-			notes[i] = &c
+		if c := moved[n]; c != nil {
+			notes[i] = c
 		}
 	}
 	after := newSnapshot(notes, s.Opts, s.Root)
 	want := func(p string) string {
-		if p == from {
+		if to, ok := moves[p]; ok {
 			return to
 		}
 		return p
@@ -167,8 +180,8 @@ func (s *Snapshot) PlanMove(from, to string) map[string]string {
 	out := map[string]string{}
 	for _, n := range s.Notes {
 		an := n
-		if n == moved {
-			an = &c
+		if c := moved[n]; c != nil {
+			an = c
 		}
 		before, now := s.resolved[n], after.resolved[an]
 		affected := false

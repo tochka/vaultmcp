@@ -84,8 +84,8 @@ type EditArgs struct {
 
 // MoveArgs are the arguments of the move tool.
 type MoveArgs struct {
-	From string `json:"from" jsonschema:"Full path from the vault root: Projects/Alpha.md."`
-	To   string `json:"to" jsonschema:"Full new path from the vault root, same extension: Archive/Alpha.md."`
+	From string `json:"from" jsonschema:"Full path from the vault root: Projects/Alpha.md, or a folder: Projects."`
+	To   string `json:"to" jsonschema:"Full new path from the vault root, same extension: Archive/Alpha.md, or for a folder: Archive/Projects."`
 }
 
 // DeleteArgs are the arguments of the delete tool.
@@ -109,8 +109,8 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 	}, wrap(s, "edit", s.edit))
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "move",
-		Description: "Rename or move a note or file and rewrite the links to it in every note, as Obsidian does. " +
-			"from and to are full paths from the vault root. Never replaces an existing file.",
+		Description: "Rename or move a note, a file or a whole folder and rewrite the links to the moved notes in every note, as Obsidian does. " +
+			"from and to are full paths from the vault root (a folder without a trailing slash). Never replaces an existing file or folder.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
 	}, wrap(s, "move", s.move))
 	mcp.AddTool(srv, &mcp.Tool{
@@ -270,6 +270,14 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if dir, err := vault.StrictFolderPath(a.From); err == nil {
+		if s.ix.IsFolderOnDisk(dir) {
+			return s.moveFolder(client, snap, dir, a.To)
+		}
+		if path.Ext(dir) == "" {
+			return "", fmt.Errorf("%q is not a folder and has no extension: give an existing folder or the full path of a file from the vault root, like Projects/Alpha.md", dir)
+		}
+	}
 	from, err := vault.StrictPath(a.From)
 	if err != nil {
 		return "", err
@@ -297,11 +305,25 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 	}
 	s.log.add(logEntry{Client: client, Tool: "move", Path: from, To: to})
 
+	var b strings.Builder
+	fmt.Fprintf(&b, "Moved %s → %s.", from, to)
+	s.rewriteLinks(&b, client, snap, plan, map[string]string{from: to}, to)
+	if !isNote {
+		b.WriteString("\nLinks to files other than notes are not rewritten: search for the old name and edit them.")
+	}
+	return b.String(), nil
+}
+
+// rewriteLinks writes the link plan of a move whose files are already moved:
+// plan is keyed by the paths before the move, moves maps old paths to new.
+// A note that changed since the plan was made is skipped, not overwritten.
+// It reports both lists to b.
+func (s *Server) rewriteLinks(b *strings.Builder, client string, snap *vault.Snapshot, plan, moves map[string]string, to string) {
 	var updated, skipped []string
 	for _, p := range vault.SortedKeys(plan) {
 		dest := p
-		if p == from {
-			dest = to
+		if d, ok := moves[p]; ok {
+			dest = d
 		}
 		cur, exists, err := s.ix.ReadCurrent(dest)
 		if err != nil || !exists || vault.ETag(cur) != snap.Note(p).ETag {
@@ -320,17 +342,47 @@ func (s *Server) move(client string, a MoveArgs) (string, error) {
 		s.log.add(logEntry{Client: client, Tool: "move", Path: dest, Before: intp(len(cur)), After: intp(len(content)), Note: "links to " + to})
 		updated = append(updated, dest)
 	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "Moved %s → %s.", from, to)
 	if len(updated) > 0 {
-		fmt.Fprintf(&b, "\nUpdated links in %d note%s: %s", len(updated), plural(len(updated)), strings.Join(updated, ", "))
+		fmt.Fprintf(b, "\nUpdated links in %d note%s: %s", len(updated), plural(len(updated)), strings.Join(updated, ", "))
 	}
 	if len(skipped) > 0 {
-		fmt.Fprintf(&b, "\nCould not update links in (changed meanwhile or would break the frontmatter; fix by hand): %s", strings.Join(skipped, ", "))
+		fmt.Fprintf(b, "\nCould not update links in (changed meanwhile or would break the frontmatter; fix by hand): %s", strings.Join(skipped, ", "))
 	}
-	if !isNote {
-		b.WriteString("\nLinks to files other than notes are not rewritten: search for the old name and edit them.")
+}
+
+// moveFolder moves a whole folder in one rename and rewrites the links to
+// every note in it.
+func (s *Server) moveFolder(client string, snap *vault.Snapshot, from, toArg string) (string, error) {
+	to, err := vault.StrictFolderPath(toArg)
+	if err != nil {
+		return "", err
+	}
+	if to == from {
+		return "", fmt.Errorf("%s: already at that path", from)
+	}
+	moves := map[string]string{}
+	for _, n := range snap.NotesUnder(from) {
+		moves[n.Path] = to + strings.TrimPrefix(n.Path, from)
+	}
+	plan := snap.PlanMoves(moves)
+	files, err := s.ix.RenameFolder(from, to)
+	if err != nil {
+		return "", err
+	}
+	others := 0
+	for _, f := range files {
+		dest := to + strings.TrimPrefix(f, from)
+		s.log.add(logEntry{Client: client, Tool: "move", Path: f, To: dest, Note: "folder " + from + " → " + to})
+		if _, ok := moves[f]; !ok {
+			others++
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Moved folder %s/ → %s/ (%d file%s, %d note%s).", from, to, len(files), plural(len(files)), len(moves), plural(len(moves)))
+	s.rewriteLinks(&b, client, snap, plan, moves, to+"/")
+	if others > 0 {
+		b.WriteString("\nLinks to files other than notes are not rewritten: search for the old paths and edit them.")
 	}
 	return b.String(), nil
 }

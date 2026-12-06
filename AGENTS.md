@@ -12,7 +12,7 @@ Design and roadmap: [DESIGN.md](DESIGN.md). Current stage: reading and writing o
 
 - `cmd/vaultmcp/` — the binary: flags, `serve` (MCP over stdio), `http` and `token create|revoke|list` (`http.go`), and the debug subcommands `search`, `read`, `instructions`, `skills`.
 - `internal/auth/` — tokens of the HTTP mode: generation and hashes, checking scope and `from` networks, the client address behind trusted proxies, the failure rate limit and the HTTP middleware.
-- `internal/vault/` — the in-memory index: walking the vault, parsing notes (frontmatter, tags, links, headings), link resolution, safe file access through `os.Root`, Unicode NFC handling; atomic writes, moves and the trash (`write.go`); rewriting links when a note moves (`links.go`).
+- `internal/vault/` — the in-memory index: walking the vault, parsing notes (frontmatter, tags, links, headings), link resolution, safe file access through `os.Root`, Unicode NFC handling; atomic writes, moves and the trash (`write.go`); folder listing and folder moves (`folder.go`); rewriting links when notes move (`links.go`).
 - `internal/query/` — the Bases expression language: parser (`parse.go`), values (`value.go`), interpreter (`eval.go`), functions and methods (`funcs.go`), filters (`filter.go`).
 - `internal/search/` — the `search` tool: text, regex, filter, fields, sorting, grouping and output formatting.
 - `internal/server/` — config, MCP wiring (tools, resources, prompts, instructions), the write tools and the write log (`write.go`), the HTTP handler and config reload (`http.go`), token edits in the config file (`tokens.go`), and `guide.md`, the reference served to agents as `vault://guide`.

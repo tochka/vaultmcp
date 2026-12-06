@@ -4,7 +4,6 @@ package server
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -242,7 +241,9 @@ func (s *Server) mcpServer(version string, writeTools bool) *mcp.Server {
 		Name: "read",
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
-			"Use offset and limit (in lines) for long files.",
+			"Use offset and limit (in lines) for long files. " +
+			"A folder path (Projects or Projects/) lists the folder instead, and \"\" lists the vault root: " +
+			"subfolders with the number of notes inside, files with their tags; offset and limit then count entries.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.readTool)
 
@@ -351,9 +352,9 @@ func textResult(text string) *mcp.CallToolResult {
 
 // ReadArgs are the arguments of the read tool.
 type ReadArgs struct {
-	Path   string `json:"path" jsonschema:"Vault path (Folder/Note.md) or note name as in [[…]]."`
-	Offset int    `json:"offset,omitempty" jsonschema:"First line to return, counted from 1."`
-	Limit  int    `json:"limit,omitempty" jsonschema:"Number of lines to return (default 2000)."`
+	Path   string `json:"path" jsonschema:"Vault path (Folder/Note.md), note name as in [[…]], folder path (Folder) or \"\" for the vault root."`
+	Offset int    `json:"offset,omitempty" jsonschema:"First line (or folder entry) to return, counted from 1."`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Number of lines (default 2000) or folder entries (default 500) to return."`
 }
 
 func (s *Server) readTool(_ context.Context, _ *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
@@ -370,8 +371,8 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(a.Path) == "" {
-		return "", errors.New("path is required")
+	if dir, ok := vault.FolderPath(a.Path); ok && snap.IsFolder(dir) {
+		return s.listFolder(snap, dir, a)
 	}
 	var content, p, etag string
 	cands := snap.Lookup(a.Path)
@@ -458,4 +459,69 @@ func (s *Server) Search(req search.Request) (string, error) {
 		return "", err
 	}
 	return search.Run(snap, req, s.now())
+}
+
+const listDefaultEntries = 500
+
+// listFolder implements read for a folder: its direct children, one per line.
+func (s *Server) listFolder(snap *vault.Snapshot, dir string, a ReadArgs) (string, error) {
+	entries, err := snap.ListFolder(dir)
+	if err != nil {
+		return "", err
+	}
+	name := dir + "/"
+	if dir == "" {
+		name = "/ (vault root)"
+	}
+	nDirs := 0
+	for _, e := range entries {
+		if e.Dir {
+			nDirs++
+		}
+	}
+	start := max(a.Offset, 1)
+	limit := a.Limit
+	if limit <= 0 {
+		limit = listDefaultEntries
+	}
+	if start > len(entries) && len(entries) > 0 {
+		return "", fmt.Errorf("%s has %d entries, offset %d is past the end", name, len(entries), start)
+	}
+	end := min(len(entries), start-1+limit)
+
+	var body strings.Builder
+	truncated := false
+	for i := start - 1; i < end; i++ {
+		e := entries[i]
+		line := e.Path
+		switch {
+		case e.Dir:
+			line += fmt.Sprintf("/ · %d note%s", e.Notes, plural(e.Notes))
+			if e.Role != "" {
+				line += " · " + e.Role + " folder"
+			}
+		case len(e.Tags) > 0:
+			line += " · #" + strings.Join(e.Tags, " #")
+		}
+		line = fmt.Sprintf("%6d\t%s\n", i+1, line)
+		if body.Len()+len(line) > readMaxBytes {
+			end = i
+			truncated = true
+			break
+		}
+		body.WriteString(line)
+	}
+	header := fmt.Sprintf("%s · folder: %d folder%s, %d file%s", name, nDirs, plural(nDirs), len(entries)-nDirs, plural(len(entries)-nDirs))
+	if len(entries) == 0 {
+		return header + " · empty\n", nil
+	}
+	header += fmt.Sprintf(" · entries %d–%d of %d", start, end, len(entries))
+	if end < len(entries) {
+		hint := "more entries follow"
+		if truncated {
+			hint = "output size limit reached"
+		}
+		header += fmt.Sprintf(" (%s: read again with offset %d)", hint, end+1)
+	}
+	return header + "\n" + body.String(), nil
 }
