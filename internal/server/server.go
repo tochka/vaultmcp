@@ -456,7 +456,6 @@ type ReadArgs struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"Number of lines (default 2000) or folder entries (default 500) to return."`
 }
 
-// readTool serves read and records the call in the audit log.
 func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArgs) (*mcp.CallToolResult, any, error) {
 	client, _ := callClient(req)
 	text, target, err := s.read(a)
@@ -473,7 +472,6 @@ func (s *Server) Read(a ReadArgs) (string, error) {
 	return text, err
 }
 
-// read implements the read tool and tells what the path resolved to.
 func (s *Server) read(a ReadArgs) (string, readTarget, error) {
 	snap, err := s.snapshot()
 	if err != nil {
@@ -487,7 +485,6 @@ func (s *Server) read(a ReadArgs) (string, readTarget, error) {
 	return text, readTarget{path: p}, err
 }
 
-// readFile reads a file for the read tool and returns its resolved path.
 func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
 	var content, p, etag string
 	cands := snap.Lookup(a.Path)
@@ -559,7 +556,6 @@ func readFile(snap *vault.Snapshot, a ReadArgs) (string, string, error) {
 	return header + "\n" + body.String(), p, nil
 }
 
-// searchTool serves search and records the call in the audit log.
 func (s *Server) searchTool(_ context.Context, req *mcp.CallToolRequest, r search.Request) (*mcp.CallToolResult, any, error) {
 	client, _ := callClient(req)
 	text, matched, err := s.search(r)
@@ -576,7 +572,6 @@ func (s *Server) Search(req search.Request) (string, error) {
 	return text, err
 }
 
-// search implements the search tool and counts the notes that matched.
 func (s *Server) search(req search.Request) (string, int, error) {
 	snap, err := s.snapshot()
 	if err != nil {

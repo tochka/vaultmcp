@@ -512,7 +512,7 @@ func TestHTTPAuditLogReadOnly(t *testing.T) {
 		name     string
 		token    *string
 		body     string
-		want     []string // substrings of the audit log after the call
+		want     []string
 		dontWant []string
 	}{
 		{name: "a read on a read-only server is logged with the token name, the tool and the path, without content or token",

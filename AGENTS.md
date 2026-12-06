@@ -52,4 +52,5 @@ Try a change against a real vault without an MCP client: `go run ./cmd/vaultmcp 
 - **Few tools.** New behaviour should be a `search` parameter or an expression function before it is a new tool. See DESIGN.md §5 for why.
 - **Tests.** Add a case to the table tests (`query_test.go`, `server_test.go`, `http_test.go`, `auth_test.go`) for every new function, parameter or bug fix. If the fixture vault needs a new note, add it to `internal/testvault` and check that existing counts in tests still hold.
 - **Tokens.** Never log a token or put one in an error message; only names and hashes. A read token must never reach a write tool.
+- **Comments only where they help.** No comment on code that reads plainly. Explain logic that is not clear at first read, and always explain a hack or non-obvious behaviour (why, not what).
 - **No personal data.** Examples and fixtures use made-up notes (`Projects/Alpha.md`, `Home.md`), never anyone's real vault.

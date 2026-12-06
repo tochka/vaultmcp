@@ -30,7 +30,7 @@ func TestAuditLogReadOnly(t *testing.T) {
 		name     string
 		tool     string
 		args     map[string]any
-		want     []string // substrings of the call's log line
+		want     []string
 		dontWant []string
 	}{
 		{name: "a read by note name in read-only mode logs the client, the requested and resolved paths and the bytes, not the content",

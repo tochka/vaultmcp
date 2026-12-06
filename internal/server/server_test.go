@@ -44,7 +44,6 @@ func connectVault(t *testing.T, opts ...func(*server.Config)) (*mcp.ClientSessio
 	return connectServer(t, srv), cfg.Vault
 }
 
-// connectServer connects an in-memory client named test to srv.
 func connectServer(t *testing.T, srv *server.Server) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()

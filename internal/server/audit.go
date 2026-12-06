@@ -78,7 +78,6 @@ func callClient(req *mcp.CallToolRequest) (client string, token *sdkauth.TokenIn
 	return client, nil
 }
 
-// logEntry is one change made by a write tool.
 type logEntry struct {
 	Client string
 	Tool   string
@@ -89,8 +88,7 @@ type logEntry struct {
 	Note   string
 }
 
-// change records one change of a write tool. A move writes one line per
-// file moved and per note whose links it rewrote.
+// A move writes one line per file moved and per note whose links it rewrote.
 func (l *auditLog) change(e logEntry) {
 	attrs := []slog.Attr{slog.String("tool", e.Tool), slog.String("outcome", outcomeOK), slog.String("path", e.Path)}
 	if e.Client != "" {
@@ -111,20 +109,17 @@ func (l *auditLog) change(e logEntry) {
 	l.l.LogAttrs(context.Background(), slog.LevelInfo, "change", attrs...)
 }
 
-// refused records a call that was refused and changed nothing.
 func (l *auditLog) refused(client, tool string, err error, attrs ...slog.Attr) {
 	head := []slog.Attr{slog.String("client", client), slog.String("tool", tool), slog.String("outcome", outcomeRefused)}
 	attrs = append(append(head, attrs...), slog.String("error", err.Error()))
 	l.l.LogAttrs(context.Background(), slog.LevelWarn, "refused", attrs...)
 }
 
-// readTarget is what a read resolved to.
 type readTarget struct {
 	path   string // the file read, or the folder listed
 	folder bool
 }
 
-// read records a read call.
 func (l *auditLog) read(client string, a ReadArgs, t readTarget, bytes int, err error) {
 	attrs := []slog.Attr{slog.String("path", a.Path)}
 	if a.Offset != 0 {
@@ -146,7 +141,6 @@ func (l *auditLog) read(client string, a ReadArgs, t readTarget, bytes int, err 
 	l.call(client, "read", attrs)
 }
 
-// search records a search call: the request summarised, each part clipped.
 func (l *auditLog) search(client string, req search.Request, matched, bytes int, err error) {
 	var attrs []slog.Attr
 	if req.Text != "" {
@@ -179,7 +173,6 @@ func (l *auditLog) call(client, tool string, attrs []slog.Attr) {
 	l.l.LogAttrs(context.Background(), slog.LevelInfo, "call", append(head, attrs...)...)
 }
 
-// clipLogged shortens s to maxLoggedQuery characters.
 func clipLogged(s string) string {
 	if utf8.RuneCountInString(s) <= maxLoggedQuery {
 		return s

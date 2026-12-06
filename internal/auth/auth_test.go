@@ -203,7 +203,6 @@ func TestMiddlewareLimiterNeverBlocksAValidToken(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	// An attacker in the shared network sends 20 wrong tokens.
 	const shared, other = "160.79.104.9", "160.79.105.1"
 	for i := range 20 {
 		if code := send(shared, "vmcp_wrong"); code != 401 {
