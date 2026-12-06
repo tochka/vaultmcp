@@ -2,6 +2,8 @@ module github.com/tochka/vaultmcp
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	golang.org/x/text v0.44.0
