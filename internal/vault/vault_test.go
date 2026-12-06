@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"obsidian-mcp/internal/testvault"
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/testvault"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 func open(t *testing.T, dir string, exclude ...string) (*vault.Index, *vault.Snapshot) {

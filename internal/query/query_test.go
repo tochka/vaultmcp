@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"obsidian-mcp/internal/query"
-	"obsidian-mcp/internal/testvault"
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/query"
+	"github.com/tochka/vaultmcp/internal/testvault"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 func snapshot(t *testing.T) *vault.Snapshot {

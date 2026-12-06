@@ -1,20 +1,14 @@
-# obsidian-mcp example config. Only vault is required.
+# vaultmcp example config. Only vault is required.
 
 vault: /path/to/vault
 
 # Agent instructions: the first file that exists (paths relative to the vault root).
-# Default: [AGENTS.md, AGENT.md, CLAUDE.md]
-instructions: [AGENTS.md, AGENT.md, CLAUDE.md]
+# Default: [AGENTS.md, CLAUDE.md]
+instructions: [AGENTS.md, CLAUDE.md]
 
 # Skill folders. Each subfolder with a SKILL.md is a skill: resource skill://<name> and a prompt.
 # No default: list the folders explicitly.
 skills: [.agents/skills]
-
-# Agent memory: a folder of notes the agent keeps about working with the user.
-# The index file is added to the instructions; every file is a resource memory://<file>.
-memory:
-  dir: Agent/memory
-  index: MEMORY.md   # default
 
 # Folders that are never indexed or served. Dot folders (.obsidian, .trash, .git) always are.
 exclude: []

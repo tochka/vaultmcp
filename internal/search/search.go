@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"obsidian-mcp/internal/query"
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/query"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 type Request struct {

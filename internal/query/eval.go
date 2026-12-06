@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 // maxSteps bounds the work one expression may do on one note.

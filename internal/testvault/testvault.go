@@ -26,8 +26,6 @@ var Files = map[string]string{
 	"Bad.md":                               "---\nup: \"[[Cell \"Biology\"]]\"\n---\nbroken yaml\n",
 	".agents/skills/note-taking/SKILL.md":  "---\nname: note-taking\ndescription: How to write notes.\n---\n# Note taking\n\nWrite short notes.\n",
 	".agents/skills/note-taking/helper.py": "print('hi')\n",
-	"Agent/memory/MEMORY.md":               "- [Short notes](short-notes.md) — user prefers short notes\n",
-	"Agent/memory/short-notes.md":          "---\nname: short-notes\n---\nThe user prefers short notes.\n",
 	".trash/Old.md":                        "old\n",
 	"Secret/hidden.md":                     "secret\n",
 	"Files/image.png":                      "\x89PNG\x00\x01",

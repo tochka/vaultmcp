@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 // Values are plain Go values: nil, bool, float64, string, []any,

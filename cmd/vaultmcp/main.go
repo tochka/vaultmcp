@@ -1,9 +1,9 @@
-// Command obsidian-mcp serves an Obsidian vault over MCP.
+// Command vaultmcp serves an Obsidian vault over MCP.
 //
-//	obsidian-mcp -vault ~/Notes                 # MCP over stdio
-//	obsidian-mcp -vault ~/Notes search '{"where": "file.hasTag(\"project\")"}'
-//	obsidian-mcp -vault ~/Notes read "Note name"
-//	obsidian-mcp -vault ~/Notes instructions    # what clients get on connect
+//	vaultmcp -vault ~/Notes                 # MCP over stdio
+//	vaultmcp -vault ~/Notes search '{"where": "file.hasTag(\"project\")"}'
+//	vaultmcp -vault ~/Notes read "Note name"
+//	vaultmcp -vault ~/Notes instructions    # what clients get on connect
 package main
 
 import (
@@ -19,15 +19,15 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"obsidian-mcp/internal/search"
-	"obsidian-mcp/internal/server"
+	"github.com/tochka/vaultmcp/internal/search"
+	"github.com/tochka/vaultmcp/internal/server"
 )
 
 var version = "0.1.0-dev"
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "obsidian-mcp:", err)
+		fmt.Fprintln(os.Stderr, "vaultmcp:", err)
 		os.Exit(1)
 	}
 }
@@ -36,7 +36,7 @@ func run() error {
 	configPath := flag.String("config", "", "YAML config file")
 	vaultPath := flag.String("vault", "", "vault folder (overrides the config)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: obsidian-mcp [-config file] [-vault dir] [serve | search JSON | read PATH | instructions | skills]\n")
+		fmt.Fprintf(os.Stderr, "usage: vaultmcp [-config file] [-vault dir] [serve | search JSON | read PATH | instructions | skills]\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

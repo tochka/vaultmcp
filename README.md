@@ -1,72 +1,130 @@
-# obsidian-mcp
+# vaultmcp
 
-An MCP server for an Obsidian vault. The agent works with the vault almost as with plain files: it reads the vault's own instructions, skills and agent memory, and searches and reads Markdown. Obsidian does not need to run: the server reads the vault folder directly.
+**Give your AI agents your Obsidian vault.** `vaultmcp` is an [MCP](https://modelcontextprotocol.io) server that lets Claude, Devin and other agents read and search an Obsidian vault as plain Markdown files, and follow your vault's own rules for how notes are kept.
 
-Status: **stage 1 — read-only, stdio.** Writes (`write`, `edit`, `move`, `delete`) and an HTTP mode with tokens come next, see [DESIGN.md](DESIGN.md).
+- **No Obsidian needed.** It reads the vault folder directly, so it works on a server while your laptop is off.
+- **Your vault explains itself.** On connect the agent gets your `AGENTS.md` (or `CLAUDE.md`) and the list of your skills, so it knows your folders, tags and habits without you repeating them.
+- **One search tool that does it all.** Text search works like Obsidian's search box. Filters use the same expression language as Obsidian [Bases](https://help.obsidian.md/bases), so a `filters:` block from a `.base` file can be pasted as is.
+- **Raw Markdown.** No rendering, no Canvas, no plugins. What the agent reads is what is on disk.
 
-## What it serves
+> **Status: early.** Stage 1 is read-only over stdio. Writing (`write`, `edit`, `move`, `delete`) and a remote HTTPS mode with per-client tokens are next. See [DESIGN.md](DESIGN.md) for the plan.
 
-| MCP | What |
-|---|---|
-| `instructions` | a short tool guide + the vault's instructions file (`AGENTS.md` / `AGENT.md` / `CLAUDE.md`) + the memory index + the list of skills |
-| tool `read` | a note or text file with line numbers and an etag; a path or a note name as in `[[…]]` |
-| tool `search` | text (like Obsidian search), regex, a Bases filter, fields, sorting, grouping, result limits |
-| resources | `vault://guide`, `vault://instructions`, `skill://<name>` and skill files, `memory://<file>` |
-| prompts | every skill is a prompt (in Claude Code: `/mcp__obsidian__<name>`) |
+## Quick start
 
-The full reference for `search` and the expression language is [internal/server/guide.md](internal/server/guide.md) (also served as `vault://guide`).
-
-Property types are read from the vault's `.obsidian/types.json`, and the templates folder from `.obsidian/templates.json` or the Templater settings; nothing vault-specific is hard-coded.
-
-## Build
+You need [Go](https://go.dev/dl/) 1.26 or newer.
 
 ```bash
-go build -o bin/obsidian-mcp ./cmd/obsidian-mcp
+go install github.com/tochka/vaultmcp/cmd/vaultmcp@latest
 ```
 
-Needs Go 1.25+ (the toolchain named in `go.mod` is fetched automatically).
+Check that it sees your vault:
 
-## Run
-
-The config is YAML, see [config.example.yaml](config.example.yaml). Without a config, `-vault` is enough.
+```bash
+vaultmcp -vault ~/Notes search '{"text": "meeting", "limit": 5}'
+```
 
 Add it to Claude Code:
 
 ```bash
-claude mcp add obsidian -- /abs/path/bin/obsidian-mcp -config /abs/path/config.yaml
+claude mcp add vault -- vaultmcp -vault ~/Notes
 ```
 
-Try it without an MCP client:
+Then ask Claude something like *"find my active projects and what happened in them this week"*.
+
+## What the agent gets
+
+| | |
+|---|---|
+| **Instructions** | A short guide to the tools, then your vault's instructions file (`AGENTS.md` or `CLAUDE.md`) and a list of your skills. Clients such as Claude Code put this into the agent's context automatically. |
+| **`read`** | One note or text file with line numbers. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). |
+| **`search`** | Text, regex and Bases filters, with fields to show, sorting, grouping and limits. |
+| **Skills** | Every folder with a `SKILL.md` becomes a resource (`skill://<name>`) and a prompt (a slash command in Claude Code). |
+| **Guide** | `vault://guide` — the full reference for search and the expression language. |
+
+## Search examples
+
+The examples below show the JSON a client sends; agents build these themselves after reading the guide.
+
+Words, like the Obsidian search box (case-insensitive substrings, `"exact phrase"`, `-exclude`):
+
+```json
+{"text": "budget \"next quarter\" -draft"}
+```
+
+Active projects with their parent note, newest first:
+
+```json
+{"where": "file.hasTag(\"project\") && status == \"active\"", "fields": ["up"], "sort": [{"property": "file.mtime", "direction": "DESC"}]}
+```
+
+All tags with counts, or all values of a property:
+
+```json
+{"group_by": "file.tags"}
+```
+
+```json
+{"where": "file.hasProperty(\"status\")", "group_by": "status"}
+```
+
+Notes linking to `Home`:
+
+```json
+{"where": "file.hasLink(link(\"Home\"))"}
+```
+
+The latest date mentioned in the `Log` section of each project:
+
+```json
+{"where": "file.hasTag(\"project\")", "fields": ["last = file.section(\"Log\").dates().max()"]}
+```
+
+Results show how many notes matched in total. Use `limit` (notes, default 50) and `lines` (matching lines per note, default 5) to keep answers short.
+
+## Configuration
+
+A YAML file, all optional except `vault`. See [config.example.yaml](config.example.yaml).
+
+```yaml
+vault: /path/to/vault
+instructions: [AGENTS.md, CLAUDE.md]   # first file found is sent to the agent
+skills: [.agents/skills]               # folders with <skill>/SKILL.md
+exclude: [Private]                     # never indexed or readable
+hide_from_search: [Templates]          # searchable only when asked for
+timezone: Europe/London                # for today() and dates without a zone
+```
 
 ```bash
-bin/obsidian-mcp -vault ~/Notes search '{"where": "file.hasTag(\"project\") && status == \"active\"", "fields": ["up"], "limit": 10}'
+vaultmcp -config config.yaml
 ```
 
-```bash
-bin/obsidian-mcp -vault ~/Notes read "Note name"
-```
+Things read from the vault's `.obsidian/` folder, so you do not have to configure them:
+- property types (`types.json`), so numbers and dates compare correctly;
+- the templates folder (core Templates or Templater), hidden from search by default so templates do not show up as real notes.
 
-```bash
-bin/obsidian-mcp -config config.yaml instructions
-```
+## Writing instructions and skills for your vault
 
-## Security (stage 1)
+The server knows nothing about how you organise notes; your vault tells the agent. A good `AGENTS.md` at the vault root says:
+- what the main folders are for, and where new notes go;
+- which tags and properties mean what (for example `status` values on projects);
+- house rules: how links are written, what goes into a daily note.
 
-- Every file is opened through `os.Root`: nothing outside the vault folder can be reached, symlinks included.
-- Dot folders (`.obsidian`, `.trash`, `.git`, …) and folders listed in `exclude` are neither indexed nor readable.
-- Regular expressions are RE2 (linear time, no ReDoS); Bases expressions run in a purpose-built interpreter with a step budget, no `eval`.
-- The index refreshes lazily: before a request, if more than 2 seconds have passed, the server compares file sizes and mtimes and re-reads changed files.
+Skills are for repeated work — a weekly review, filing an inbox, closing a project. Put the search queries the skill needs right into its `SKILL.md`; the agent will run them through `search`.
 
-## Tests
+## Security
+
+Stage 1 is a local process talking over stdio, so only programs you start can use it.
+
+- Files are opened through Go's `os.Root`: nothing outside the vault folder can be read, symlinks included.
+- Dot folders (`.obsidian`, `.git`, `.trash`, …) and `exclude` folders cannot be read.
+- Regex uses RE2 (no catastrophic backtracking). Filter expressions run in a small interpreter with a step limit; nothing is ever evaluated as code.
+
+The remote mode will add per-client tokens, a network allowlist, TLS through a reverse proxy and a locked-down container. [DESIGN.md §7](DESIGN.md#7-authentication-and-security) explains the threat model.
+
+## Development
 
 ```bash
 go test ./...
 ```
 
-```bash
-go test -run '^$' -fuzz FuzzParse -fuzztime 30s ./internal/query/
-```
-
-```bash
-go test -run '^$' -fuzz FuzzCleanPath -fuzztime 30s ./internal/vault/
-```
+Guidance for coding agents and contributors is in [AGENTS.md](AGENTS.md).

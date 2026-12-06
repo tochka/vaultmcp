@@ -1,4 +1,4 @@
-module obsidian-mcp
+module github.com/tochka/vaultmcp
 
 go 1.26.0
 

@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 type globalFunc func(e *Env, c *Call) (any, error)

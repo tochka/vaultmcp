@@ -8,7 +8,7 @@
 
 **In scope**
 - Raw Markdown in and out. No rendering, no Canvas, no evaluation of ```` ```base ```` blocks.
-- The vault's instructions, skills and agent memory are served through standard MCP primitives: `instructions`, resources, prompts.
+- The vault's instructions and skills are served through standard MCP primitives: `instructions`, resources, prompts.
 - Six tools: `read`, `write`, `edit`, `search`, `move`, `delete`. Everything else is a `search` query described in the vault's skills.
 - Search by tags, folders, properties, links, words and regex — the way Obsidian's own search works, with no full-text index. The filter language is taken from Bases.
 - Works remotely while the computer running Obsidian is off.
@@ -40,15 +40,10 @@ One file; everything else is a default or detected from `.obsidian/`:
 vault: /vault
 
 # Agent instructions: the first file that exists
-instructions: [AGENTS.md, AGENT.md, CLAUDE.md]
+instructions: [AGENTS.md, CLAUDE.md]
 
 # Skill folders: each subfolder with a SKILL.md is a skill. No default.
 skills: [.agents/skills]
-
-# Agent memory: one fact per file, the index is sent on connect
-memory:
-  dir: Agent/memory
-  index: MEMORY.md
 
 # Never indexed or served (dot folders such as .obsidian and .git always are)
 exclude: []
@@ -85,18 +80,15 @@ MCP has three primitives for context, and we use all three:
 
 | What | MCP primitive | How it reaches the agent |
 |---|---|---|
-| Instructions file (`AGENTS.md` / `AGENT.md` / `CLAUDE.md`) | **`instructions`** in the `initialize` result + resource `vault://instructions` | Clients that support `instructions` (Claude Code) put it into the system prompt |
+| Instructions file (`AGENTS.md` / `CLAUDE.md`) | **`instructions`** in the `initialize` result + resource `vault://instructions` | Clients that support `instructions` (Claude Code) put it into the system prompt |
 | Skills | **resources** `skill://<name>` (the `SKILL.md`; extra files at `skill://<name>/<file>`) | The `name + description` list from skill frontmatter is appended to `instructions`, so the agent knows what exists and when to use it |
 | Skills (mirror) | **prompts** `<name>` | In Claude Code these are slash commands `/mcp__<server>__<name>` |
-| Agent memory | **resources** `memory://<file>`; the index file goes into `instructions` | The agent reads only the memory files that are relevant |
 | Server guide | resource `vault://guide` + a short version at the top of `instructions` | How to use the tools and the filter language |
 
 Resulting `instructions`:
 ```
 [server guide: a few lines — tools, where, examples]
-[content of AGENTS.md / AGENT.md / CLAUDE.md]
-# Memory
-[content of the memory index]
+[content of AGENTS.md / CLAUDE.md]
 # Skills (resource skill://<name>, read before starting)
 - note-taking — How to write notes.
 ```
@@ -190,11 +182,11 @@ In memory: thousands of notes are indexed in about a second, no database. Per no
 
 ### v1: one token per client
 - A separate token per client (`claude-ai`, `managed-agents`, `devin`, `laptop`): if one leaks, revoke that one; the log shows who did what.
-- 256 random bits, shown once on creation (`obsidian-mcp token create claude-ai --scope read`); the config stores only the sha256; constant-time comparison; rate limit on failures.
+- 256 random bits, shown once on creation (`vaultmcp token create claude-ai --scope read`); the config stores only the sha256; constant-time comparison; rate limit on failures.
 - Each token has a `scope` (`read`/`write`) and an optional `from` network list. For claude.ai connectors and Managed Agents `from: 160.79.104.0/21`: a stolen token does not work from elsewhere.
 - A token never lives in a repository: `.mcp.json` holds only `${OBSIDIAN_MCP_TOKEN}`. In cloud environments, environment variables are visible to everyone who uses the environment — prefer a network secret or a connector there.
 - **Brute force is not a concern.** 256 bits is 2^256 ≈ 10^77 values. Even at a trillion attempts per second (over a network it is thousands) it would take ~10^57 years. Rate limits and IP bans save resources; they do not protect the key. The real risk is a leaked token, not a guessed one.
-- Token prefix `omcp_…`: easy to find in logs and repositories, and to mask in the server's own log.
+- Token prefix `vmcp_…`: easy to find in logs and repositories, and to mask in the server's own log.
 
 ### Layers: our code is not the first thing the internet sees
 A bug in our code should be a nuisance, not a disaster. From the outside in:
@@ -283,7 +275,7 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 5. **Skill compatibility:** should skills keep both MCP queries and commands for local file access, or does local Claude Code switch to MCP too?
 
 ## 11. Stages
-1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts, agent memory.
+1. ✅ **Read-only, stdio**: index, `read`, `search`, instructions/resources/prompts.
 2. **Writes:** `write`, `edit`, `move`, `delete`, `etag`, YAML check, write log. Trial run on a copy of a vault.
 3. **HTTP server:** per-client tokens (scope, from), `token create/revoke` CLI, Docker image, HTTPS. Verify connections from claude.ai, cloud Claude Code, Managed Agents and Devin.
 4. **OAuth 2.1** (external provider or built-in with GitHub sign-in) — when static tokens are not enough.

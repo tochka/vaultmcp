@@ -8,7 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 // Config is the server configuration file.
@@ -16,8 +16,7 @@ type Config struct {
 	Vault        string   `yaml:"vault"`
 	Instructions []string `yaml:"instructions"` // first existing file wins
 	Skills       []string `yaml:"skills"`       // folders whose subfolders hold SKILL.md; none by default
-	Memory       Memory   `yaml:"memory"`
-	Exclude      []string `yaml:"exclude"` // folders never indexed nor served
+	Exclude      []string `yaml:"exclude"`      // folders never indexed nor served
 	Trash        string   `yaml:"trash"`
 	// HideFromSearch: folders search skips unless a request includes them.
 	// Unset means the templates folder found in .obsidian/ and the trash.
@@ -40,19 +39,9 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 	if c.Instructions == nil {
-		c.Instructions = []string{"AGENTS.md", "AGENT.md", "CLAUDE.md"}
-	}
-	if c.Memory.Dir != "" && c.Memory.Index == "" {
-		c.Memory.Index = "MEMORY.md"
+		c.Instructions = []string{"AGENTS.md", "CLAUDE.md"}
 	}
 	return c, nil
-}
-
-// Memory is a folder of notes the agent keeps about working with the user,
-// one fact per file, with an index file that is sent on connect.
-type Memory struct {
-	Dir   string `yaml:"dir"`
-	Index string `yaml:"index"` // default MEMORY.md
 }
 
 // VaultOptions turns the config into index options.

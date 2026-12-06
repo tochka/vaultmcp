@@ -3,25 +3,17 @@ package server_test
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"obsidian-mcp/internal/server"
-	"obsidian-mcp/internal/testvault"
+	"github.com/tochka/vaultmcp/internal/server"
+	"github.com/tochka/vaultmcp/internal/testvault"
 )
 
 func connect(t *testing.T) *mcp.ClientSession {
-	t.Helper()
-	cs, _ := connectDir(t)
-	return cs
-}
-
-func connectDir(t *testing.T) (*mcp.ClientSession, string) {
 	t.Helper()
 	cfg, err := server.LoadConfig("")
 	if err != nil {
@@ -29,7 +21,6 @@ func connectDir(t *testing.T) (*mcp.ClientSession, string) {
 	}
 	cfg.Vault = testvault.Make(t)
 	cfg.Skills = []string{".agents/skills"}
-	cfg.Memory = server.Memory{Dir: "Agent/memory", Index: "MEMORY.md"}
 	cfg.Timezone = "UTC"
 	srv, err := server.New(cfg)
 	if err != nil {
@@ -45,7 +36,7 @@ func connectDir(t *testing.T) (*mcp.ClientSession, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cs.Close() })
-	return cs, cfg.Vault
+	return cs
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
@@ -66,11 +57,11 @@ func call(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any)
 }
 
 func TestInstructionsAndPrimitives(t *testing.T) {
-	cs, dir := connectDir(t)
+	cs := connect(t)
 	ctx := context.Background()
 
 	instr := cs.InitializeResult().Instructions
-	for _, want := range []string{"Bases filter", "Keep notes short.", "note-taking (skill://note-taking) — How to write notes.", "# Memory", "user prefers short notes"} {
+	for _, want := range []string{"Bases filter", "Keep notes short.", "note-taking (skill://note-taking) — How to write notes."} {
 		if !strings.Contains(instr, want) {
 			t.Errorf("instructions lack %q:\n%s", want, instr)
 		}
@@ -105,7 +96,7 @@ func TestInstructionsAndPrimitives(t *testing.T) {
 	for _, r := range res.Resources {
 		uris[r.URI] = true
 	}
-	for _, u := range []string{"vault://guide", "vault://instructions", "skill://note-taking", "skill://note-taking/helper.py", "memory://MEMORY.md", "memory://short-notes.md"} {
+	for _, u := range []string{"vault://guide", "vault://instructions", "skill://note-taking", "skill://note-taking/helper.py"} {
 		if !uris[u] {
 			t.Errorf("missing resource %s (have %v)", u, uris)
 		}
@@ -113,22 +104,6 @@ func TestInstructionsAndPrimitives(t *testing.T) {
 	skill, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "skill://note-taking"})
 	if err != nil || !strings.Contains(skill.Contents[0].Text, "Write short notes.") {
 		t.Errorf("skill resource: %v", err)
-	}
-
-	mem, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "memory://short-notes.md"})
-	if err != nil || !strings.Contains(mem.Contents[0].Text, "prefers short notes") {
-		t.Errorf("memory resource: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "Agent", "memory", "later.md"), []byte("added later"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if later, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "memory://later.md"}); err != nil || later.Contents[0].Text != "added later" {
-		t.Errorf("memory file created after start: %v", err)
-	}
-	for _, bad := range []string{"memory://..%2FAGENTS.md", "memory://.hidden", "memory://nope.md"} {
-		if _, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: bad}); err == nil {
-			t.Errorf("%s should not be readable", bad)
-		}
 	}
 
 	prompt, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "note-taking", Arguments: map[string]string{"request": "tidy Alpha"}})

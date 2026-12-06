@@ -17,8 +17,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 
-	"obsidian-mcp/internal/search"
-	"obsidian-mcp/internal/vault"
+	"github.com/tochka/vaultmcp/internal/search"
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 //go:embed guide.md
@@ -37,7 +37,6 @@ type Server struct {
 	now   func() time.Time
 	instr string // path of the instructions file, "" if none
 	skill []Skill
-	mem   string // memory folder, "" if none
 }
 
 // Skill is a folder with SKILL.md.
@@ -67,12 +66,6 @@ func New(cfg *Config) (*Server, error) {
 		}
 	}
 	s.skill = discoverSkills(fsys, cfg.Skills)
-	if d := strings.Trim(cfg.Memory.Dir, "/"); d != "" {
-		if st, err := fs.Stat(fsys, d); err != nil || !st.IsDir() {
-			return nil, fmt.Errorf("memory.dir %q: not a folder in the vault", d)
-		}
-		s.mem = d
-	}
 	return s, nil
 }
 
@@ -169,16 +162,6 @@ func (s *Server) Instructions() string {
 			b.WriteString("\n")
 		}
 	}
-	if s.mem != "" {
-		idx := path.Join(s.mem, s.cfg.Memory.Index)
-		fmt.Fprintf(&b, "\n# Memory\n\nNotes kept about working with this user live in %s/, one fact per file. "+
-			"Read a file when its index line is relevant: resource memory://<file> or read(%q).\n", s.mem, s.mem+"/<file>")
-		if data, err := fs.ReadFile(s.ix.Root().FS(), idx); err == nil {
-			fmt.Fprintf(&b, "\nIndex (%s):\n\n", idx)
-			b.Write(data)
-			b.WriteString("\n")
-		}
-	}
 	if len(s.skill) > 0 {
 		b.WriteString("\n# Skills\n\nBefore doing one of these kinds of work, read the skill's resource (skill://<name>) and follow it. Each is also a prompt.\n")
 		for _, sk := range s.skill {
@@ -194,7 +177,7 @@ func oneLine(s string) string {
 
 // MCP builds the MCP server.
 func (s *Server) MCP(version string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "obsidian-mcp", Version: version}, &mcp.ServerOptions{
+	srv := mcp.NewServer(&mcp.Implementation{Name: "vaultmcp", Version: version}, &mcp.ServerOptions{
 		Instructions: s.Instructions(),
 	})
 
@@ -234,10 +217,6 @@ func (s *Server) MCP(version string) *mcp.Server {
 			}
 			return textResource("vault://instructions", string(data)), nil
 		})
-	}
-
-	if s.mem != "" {
-		s.addMemory(srv)
 	}
 
 	for _, sk := range s.skill {
@@ -280,35 +259,6 @@ func (s *Server) MCP(version string) *mcp.Server {
 		})
 	}
 	return srv
-}
-
-// addMemory exposes each file of the memory folder as memory://<file>, plus
-// a template so files created after start-up can be read too.
-func (s *Server) addMemory(srv *mcp.Server) {
-	fsys := s.ix.Root().FS()
-	read := func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		uri := req.Params.URI
-		name, err := url.PathUnescape(strings.TrimPrefix(uri, "memory://"))
-		if err != nil || name == "" || strings.ContainsAny(name, "/\\") || strings.HasPrefix(name, ".") {
-			return nil, mcp.ResourceNotFoundError(uri)
-		}
-		data, err := fs.ReadFile(fsys, path.Join(s.mem, name))
-		if err != nil {
-			return nil, mcp.ResourceNotFoundError(uri)
-		}
-		return textResource(uri, string(data)), nil
-	}
-	entries, _ := fs.ReadDir(fsys, s.mem)
-	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		srv.AddResource(&mcp.Resource{URI: "memory://" + url.PathEscape(e.Name()), Name: "memory/" + e.Name(), MIMEType: mimeFor(e.Name())}, read)
-	}
-	srv.AddResourceTemplate(&mcp.ResourceTemplate{
-		URITemplate: "memory://{file}", Name: "memory",
-		Description: "A file of the agent's memory folder (" + s.mem + ").", MIMEType: "text/markdown",
-	}, read)
 }
 
 func ptr[T any](v T) *T { return &v }
