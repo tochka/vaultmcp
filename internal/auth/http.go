@@ -187,6 +187,9 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 			if c.Write {
 				v.info.Scopes = append(v.info.Scopes, ScopeWrite)
 			}
+			if len(c.WritePaths) > 0 {
+				v.info.Extra = map[string]any{ExtraWritePaths: c.WritePaths}
+			}
 		} else {
 			if m.Limiter != nil {
 				if m.Limiter.Blocked(ip) {
@@ -224,6 +227,19 @@ func (m *Middleware) verify(ctx context.Context, _ string, _ *http.Request) (*sd
 		return nil, sdkauth.ErrInvalidToken
 	}
 	return v.info, nil
+}
+
+// ExtraWritePaths is the TokenInfo.Extra key holding a token's write_paths
+// ([]string). Absent: the token may write anywhere its scope allows.
+const ExtraWritePaths = "write_paths"
+
+// WritePaths returns the folders info may change; nil means anywhere.
+func WritePaths(info *sdkauth.TokenInfo) []string {
+	if info == nil {
+		return nil
+	}
+	p, _ := info.Extra[ExtraWritePaths].([]string)
+	return p
 }
 
 // HasWrite reports whether info allows writes. No info (stdio) allows them:

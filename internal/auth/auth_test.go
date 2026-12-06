@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,11 @@ func TestNewSet(t *testing.T) {
 		{"an unknown scope is refused", []Token{{Name: "a", Hash: h1, Scope: "admin"}}, "scope must be read or write"},
 		{"a malformed network is refused", []Token{{Name: "a", Hash: h1, From: []string{"10.0.0.0/33"}}}, "from"},
 		{"a host name in from is refused", []Token{{Name: "a", Hash: h1, From: []string{"example.com"}}}, "from"},
+		{"write_paths on a write token are valid, with or without a trailing slash", []Token{{Name: "a", Hash: h1, Scope: "write", WritePaths: []string{"Inbox/", "Projects/Active"}}}, ""},
+		{"write_paths on a read token are refused, since they would suggest writes", []Token{{Name: "a", Hash: h1, Scope: "read", WritePaths: []string{"Inbox"}}}, "needs scope write"},
+		{"an empty write_paths entry is refused rather than meaning the whole vault", []Token{{Name: "a", Hash: h1, Scope: "write", WritePaths: []string{"/"}}}, "write_paths"},
+		{"an absolute write_paths entry is refused", []Token{{Name: "a", Hash: h1, Scope: "write", WritePaths: []string{"/Inbox"}}}, "write_paths"},
+		{"a write_paths entry with .. is refused", []Token{{Name: "a", Hash: h1, Scope: "write", WritePaths: []string{"Inbox/../Projects"}}}, "write_paths"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -70,6 +76,7 @@ func TestVerify(t *testing.T) {
 		{Name: "anywhere", Hash: Hash("t-any"), Scope: "read"},
 		{Name: "writer", Hash: Hash("t-write"), Scope: "write", From: []string{"160.79.104.0/21", "2001:db8::/32"}},
 		{Name: "default-scope", Hash: Hash("t-default")},
+		{Name: "inbox", Hash: Hash("t-inbox"), Scope: "write", WritePaths: []string{"Inbox/"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +92,7 @@ func TestVerify(t *testing.T) {
 		{"an IPv6 address inside an IPv6 network is accepted", "t-write", "2001:db8::5", Client{Name: "writer", Write: true}, nil},
 		{"an IPv4-mapped IPv6 address matches its IPv4 network", "t-write", "::ffff:160.79.104.1", Client{Name: "writer", Write: true}, nil},
 		{"a token used outside its networks is refused but named for the log", "t-write", "198.51.100.1", Client{Name: "writer", Write: true}, ErrWrongSource},
+		{"a token with write_paths carries them without the trailing slash", "t-inbox", "198.51.100.1", Client{Name: "inbox", Write: true, WritePaths: []string{"Inbox"}}, nil},
 		{"a token without scope is read-only", "t-default", "198.51.100.1", Client{Name: "default-scope"}, nil},
 		{"an unknown token is refused", "t-other", "198.51.100.1", Client{}, ErrUnknown},
 		{"the hash itself is not a token", Hash("t-any"), "198.51.100.1", Client{}, ErrUnknown},
@@ -96,7 +104,7 @@ func TestVerify(t *testing.T) {
 			if !errors.Is(err, c.wantErr) || (c.wantErr == nil) != (err == nil) {
 				t.Fatalf("error %v, want %v", err, c.wantErr)
 			}
-			if got != c.want {
+			if !reflect.DeepEqual(got, c.want) {
 				t.Errorf("client %+v, want %+v", got, c.want)
 			}
 		})

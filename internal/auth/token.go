@@ -32,12 +32,16 @@ type Token struct {
 	Hash  string   `yaml:"hash"`           // sha256:<64 hex digits>
 	Scope string   `yaml:"scope"`          // read | write; empty means read
 	From  []string `yaml:"from,omitempty"` // networks (CIDR) or addresses; empty means any
+	// WritePaths: folders (vault paths) a write token may change; empty
+	// means the whole vault.
+	WritePaths []string `yaml:"write_paths,omitempty"`
 }
 
 // Client is a verified token.
 type Client struct {
-	Name  string
-	Write bool // scope write
+	Name       string
+	Write      bool
+	WritePaths []string // folders it may change; nil: anywhere
 }
 
 // NewToken returns a new random token (256 bits) and its hash for the config.
@@ -87,10 +91,29 @@ func ParseNetworks(from []string) ([]netip.Prefix, error) {
 }
 
 type entry struct {
-	name  string
-	hash  [sha256.Size]byte
-	write bool
-	from  []netip.Prefix
+	name       string
+	hash       [sha256.Size]byte
+	write      bool
+	from       []netip.Prefix
+	writePaths []string
+}
+
+// cleanFolder checks a write_paths entry: a folder path from the vault
+// root, such as Inbox or Projects/Active. A trailing slash is dropped.
+func cleanFolder(p string) (string, error) {
+	f := strings.TrimSuffix(p, "/")
+	switch {
+	case f == "":
+		return "", fmt.Errorf("%q: give a folder from the vault root, like Inbox; leave write_paths out to allow the whole vault", p)
+	case strings.HasPrefix(f, "/") || strings.ContainsAny(f, "\\\x00"):
+		return "", fmt.Errorf("%q: give a folder from the vault root with / between folders, like Projects/Active", p)
+	}
+	for _, part := range strings.Split(f, "/") {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("%q: no empty, \".\" or \"..\" parts allowed", p)
+		}
+	}
+	return f, nil
 }
 
 // Set is a validated list of tokens.
@@ -133,6 +156,16 @@ func NewSet(tokens []Token) (*Set, error) {
 		if e.from, err = ParseNetworks(t.From); err != nil {
 			return nil, fmt.Errorf("auth.tokens %q: from: %w", t.Name, err)
 		}
+		if len(t.WritePaths) > 0 && !e.write {
+			return nil, fmt.Errorf("auth.tokens %q: write_paths needs scope write", t.Name)
+		}
+		for _, p := range t.WritePaths {
+			f, err := cleanFolder(p)
+			if err != nil {
+				return nil, fmt.Errorf("auth.tokens %q: write_paths: %w", t.Name, err)
+			}
+			e.writePaths = append(e.writePaths, f)
+		}
 		s.entries = append(s.entries, e)
 	}
 	return s, nil
@@ -162,7 +195,7 @@ func (s *Set) Verify(token string, ip netip.Addr) (Client, error) {
 		return Client{}, ErrUnknown
 	}
 	e := s.entries[found]
-	c := Client{Name: e.name, Write: e.write}
+	c := Client{Name: e.name, Write: e.write, WritePaths: e.writePaths}
 	if len(e.from) == 0 {
 		return c, nil
 	}
