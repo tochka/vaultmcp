@@ -16,7 +16,7 @@
 **Out of scope**
 - Anything tied to one vault: folder names, tags and statuses come only from the config or from `.obsidian/`.
 - Semantic search in v1 (see §9).
-- Attachments beyond images: `read` returns PDFs and other binaries only as their type and size.
+- Other attachments: `read` returns images, PDF text and the pictures in a PDF; other binaries only as their type and size. Pages drawn as vectors (charts, diagrams) are not rendered.
 - Sync. The server only sees a folder; how the vault gets there (Obsidian Headless, git, Syncthing) is a separate process and is not shipped with the server.
 
 ## 2. Prior art
@@ -281,7 +281,6 @@ Dataview and Bases are not reusable as code: both run on top of a live Obsidian'
 ## 9. Later
 - A text search index (BM25 + stemming, e.g. `bleve`) — if a linear scan stops being enough.
 - Semantic search: multilingual embeddings in `sqlite-vec`.
-- Attachments: PDF text page by page (`read` of an image already returns it as MCP image content). MCP clients do not pass PDF blobs to the model, so the PDF itself is no use.
 - Evaluate a note's ```` ```base ```` block by name.
 - Subscriptions to note changes.
 - A per-token `allow` filter in the Bases language, limiting which notes a token can see (partial access).
