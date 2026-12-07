@@ -49,10 +49,11 @@ type Server struct {
 	// the link plan of a move) and the writes based on them. vault.Index
 	// locks only around single operations, so two calls could otherwise both
 	// pass their checks and then overwrite each other.
-	wmu    sync.Mutex
-	log    *auditLog
-	closer io.Closer
-	vol    volume
+	wmu     sync.Mutex
+	log     *auditLog
+	closer  io.Closer
+	vol     volume
+	uploads uploads
 }
 
 // Close releases the audit log.

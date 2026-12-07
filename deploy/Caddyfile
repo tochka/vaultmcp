@@ -14,6 +14,15 @@
 		header WWW-Authenticate `Bearer realm="vaultmcp"`
 		respond "missing or malformed bearer token" 401
 	}
+	# One-time upload URLs for images and PDFs from write(upload: true).
+	# They carry no token: the random path is the secret.
+	@upload path_regexp ^/upload/[A-Z2-7]{26}$
+	handle @upload {
+		request_body {
+			max_size 5MB
+		}
+		reverse_proxy vaultmcp:8080
+	}
 	handle {
 		respond 404
 	}

@@ -171,6 +171,16 @@ func NewSet(tokens []Token) (*Set, error) {
 	return s, nil
 }
 
+// Client returns the token called name.
+func (s *Set) Client(name string) (Client, bool) {
+	for _, e := range s.entries {
+		if e.name == name {
+			return Client{Name: e.name, Write: e.write, WritePaths: e.writePaths}, true
+		}
+	}
+	return Client{}, false
+}
+
 // Len is the number of tokens.
 func (s *Set) Len() int { return len(s.entries) }
 

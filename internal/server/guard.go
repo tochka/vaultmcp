@@ -12,6 +12,7 @@ import (
 type caller struct {
 	name       string
 	writePaths []string // folders it may change; nil: anywhere
+	base       string   // where the HTTP mode is reached, for upload URLs; "" over stdio
 }
 
 // inside reports whether p is dir or lies under it. Letter case is ignored,

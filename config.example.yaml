@@ -48,6 +48,10 @@ http:
   listen: [127.0.0.1:8080]
   # Reverse proxies whose X-Forwarded-For is believed when checking a token's from list.
   trusted_proxies: [127.0.0.1]
+  # The address clients reach the server at, used in the one-time upload
+  # URLs that write returns for images and PDFs. Default: taken from each
+  # request (X-Forwarded-Host or Host, and X-Forwarded-Proto).
+  # public_url: https://vault.example.com
 
 # One token per client, written by `vaultmcp -config this.yaml token create NAME [-scope write] [-from CIDR,...] [-write-paths FOLDER,...]`
 # and removed by `token revoke NAME`. Only the sha256 is stored; changes apply without a restart.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,8 +102,37 @@ func (s *Server) newHTTPGen(st *state, version string, tokens func() (*auth.Set,
 		// request here needs one, so the check adds nothing.
 		DisableLocalhostProtection: true,
 	})
-	mux := http.NewServeMux()
-	mux.Handle(MCPPath, h)
 	m := &auth.Middleware{Tokens: tokens, Proxies: proxies, Limiter: limiter, Log: logger}
-	return &httpGen{st: st, handler: m.Wrap(mux)}, nil
+	checked := m.Wrap(h)
+	mux := http.NewServeMux()
+	mux.Handle(MCPPath, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Set here, over anything the client sent, for the write tool's
+		// upload URLs: tool handlers see the headers but not the host.
+		r.Header.Set(baseURLHeader, publicURL(st.cfg.HTTP.PublicURL, r))
+		checked.ServeHTTP(w, r)
+	}))
+	mux.Handle(UploadPath, s.uploadHandler(tokens))
+	return &httpGen{st: st, handler: mux}, nil
+}
+
+// publicURL is the address the client reached the server at: the
+// configured one, or the one in the request. The forwarded headers are
+// believed from anyone: they only shape the URL in that client's own
+// answer.
+func publicURL(configured string, r *http.Request) string {
+	if configured != "" {
+		return configured
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if p := r.Header.Get("X-Forwarded-Proto"); p == "http" || p == "https" {
+		scheme = p
+	}
+	host := r.Host
+	if h := r.Header.Get("X-Forwarded-Host"); h != "" {
+		host, _, _ = strings.Cut(h, ",")
+	}
+	return scheme + "://" + strings.TrimSpace(host)
 }
