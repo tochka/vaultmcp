@@ -102,7 +102,7 @@ Resulting `instructions`:
 | Tool | What it does |
 |---|---|
 | `read(path, offset?, limit?)` | Raw text with line numbers + `etag`. `path` is a path or a note name as in `[[…]]` (`Home`). Long files are read in parts. A folder (or `""` for the vault root) is listed instead, see below. |
-| `write(path, content, etag?)` | Create a note. Overwriting an existing one requires the `etag` from the last `read`. |
+| `write(path, content, etag?, encoding?, upload?)` | Create a note. Overwriting an existing one requires the `etag` from the last `read`. Images and PDFs too, see below. |
 | `edit(path, old, new, replace_all?, etag?)` | Replace a fragment, like Edit in Claude Code: `old` must occur exactly once. Frontmatter properties are edited the same way, and text is inserted under a heading (`old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`). |
 | `search(...)` | The only search tool, see §6. Replaces list, grep, tags, properties, backlinks. |
 | `move(from, to)` | Rename and/or move a file or a whole folder **and rewrite links** in every note. Both are full paths from the vault root. |
@@ -116,6 +116,11 @@ Paths in the write tools are strict: the full path from the vault root with the 
 - An exact folder path wins over a note name: when both `Projects/` and `Projects.md` exist, `read("Projects")` lists the folder and `read("Projects.md")` reads the note.
 - `move(from: "Projects", to: "Archive/Projects")` moves or renames a folder with everything in it and rewrites links to every moved note, the same way as for one note. Refused when `to` exists or lies inside `from`, and when `from` is or holds the trash, the templates folder or an excluded folder (excluded files must not change place). One write-log entry per moved file. The folder itself moves with one rename; link rewrites in other notes are separate writes, as with a single note.
 - `delete` stays per file: deleting a folder is many deletions, and the agent should see each one.
+
+**Images and PDFs** (an agent saves a screenshot or a document it made). Two ways, like the draft MCP file-upload extension (small files inline, large ones out of band) and the upload URLs of the Figma and Miro MCP servers:
+- `encoding: "base64"`: the bytes in `content`. Works in every client, but the model has to generate the base64 itself, which is costly beyond small files.
+- `upload: true`: no content; the answer is a one-time URL (`/upload/<128-bit random>`, valid 10 minutes, at most 20 waiting per client) to `PUT` the file to, such as `curl -T shot.png <url>`. HTTP mode only. The URL is the secret, so the upload carries no token: an agent's shell usually has none. Every check is made again when the bytes arrive: the token that asked must still exist with the write scope, the path must still be writable by it, the etag must still match (a file created meanwhile is not overwritten), and the volume limit applies. The URL's host is `http.public_url`, or the request's `X-Forwarded-Host`/`Host` and scheme.
+- Only PNG, JPEG, GIF, WebP and PDF, by extension, and the bytes must be of that type (`http.DetectContentType`; images must also decode their header): nothing executable or HTML under an image name, and a truncated upload is caught. At most 4 MB, as every write. Text writes to these extensions are refused, base64 for any other extension too. The audit log notes `image/png` or `upload image/png`.
 
 Why so few:
 - Agents are trained on `Read`/`Write`/`Edit` — the same three verbs with the same semantics, nothing to learn.

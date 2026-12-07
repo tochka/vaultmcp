@@ -16,6 +16,8 @@ import (
 	"github.com/disintegration/imaging"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	_ "golang.org/x/image/webp"
+
+	"github.com/tochka/vaultmcp/internal/vault"
 )
 
 const (
@@ -49,7 +51,7 @@ func fileType(name string, data []byte) string {
 // description of the file.
 func readBinary(p string, data []byte, a ReadArgs) (string, []*mcp.ImageContent, error) {
 	typ := fileType(p, data)
-	header := fmt.Sprintf("%s · %s · %s", p, typ, humanSize(len(data)))
+	header := fmt.Sprintf("%s · %s · %s · etag %s", p, typ, humanSize(len(data)), vault.ETag(data))
 	if typ == "application/pdf" {
 		return readPDF(p, header, data, a)
 	}

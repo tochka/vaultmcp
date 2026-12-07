@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -46,6 +47,10 @@ type HTTPConfig struct {
 	// TrustedProxies: reverse proxies whose X-Forwarded-For is believed when
 	// checking a token's from list. Default: none.
 	TrustedProxies []string `yaml:"trusted_proxies"`
+	// PublicURL: the address clients reach the server at, such as
+	// https://vault.example.com, used in upload URLs. Default: taken from
+	// each request (Host, X-Forwarded-Host and X-Forwarded-Proto).
+	PublicURL string `yaml:"public_url"`
 }
 
 // AuthConfig holds the tokens of the HTTP mode.
@@ -72,6 +77,12 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if _, err := auth.ParseNetworks(c.HTTP.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("%s: http.trusted_proxies: %w", path, err)
+	}
+	if c.HTTP.PublicURL != "" {
+		u, err := url.Parse(c.HTTP.PublicURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("%s: http.public_url must be an http(s) URL like https://vault.example.com", path)
+		}
 	}
 	if c.AuditLog != "" && c.WriteLog != "" && c.AuditLog != c.WriteLog {
 		return nil, fmt.Errorf("%s: audit_log and write_log (its old name) name different files: keep audit_log", path)

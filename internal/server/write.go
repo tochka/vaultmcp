@@ -1,9 +1,14 @@
 package server
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"net/http"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -18,9 +23,11 @@ func intp(n int) *int { return &n }
 
 // WriteArgs are the arguments of the write tool.
 type WriteArgs struct {
-	Path    string `json:"path" jsonschema:"Full path from the vault root, extension included: Projects/New idea.md."`
-	Content string `json:"content" jsonschema:"The whole file content."`
-	ETag    string `json:"etag,omitempty" jsonschema:"Required to overwrite an existing file: the etag from your last read of it."`
+	Path     string `json:"path" jsonschema:"Full path from the vault root, extension included: Projects/New idea.md."`
+	Content  string `json:"content,omitempty" jsonschema:"The whole file content: text, or with encoding base64 the bytes of an image or PDF in base64."`
+	Encoding string `json:"encoding,omitempty" jsonschema:"text (default) or base64, for an image (PNG, JPEG, GIF, WebP) or a PDF."`
+	Upload   bool   `json:"upload,omitempty" jsonschema:"For an image or PDF you have as a file: instead of content, get a one-time URL to send its bytes to with curl (remote server only)."`
+	ETag     string `json:"etag,omitempty" jsonschema:"Required to overwrite an existing file: the etag from your last read of it."`
 }
 
 // EditArgs are the arguments of the edit tool.
@@ -47,7 +54,9 @@ func (s *Server) addWriteTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "write",
 		Description: "Create a file, or overwrite one with the etag from your last read of it. " +
-			"path is the full path from the vault root, extension included. Prefer edit for changes to an existing note. Folders are created as needed.",
+			"path is the full path from the vault root, extension included. Prefer edit for changes to an existing note. Folders are created as needed. " +
+			"An image (PNG, JPEG, GIF, WebP) or a PDF, such as a screenshot, at most 4 MB: if you have it as a file and can run curl, set upload and send the file to the URL returned; " +
+			"otherwise set encoding to base64 and pass its bytes in base64 as content.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
 	}, wrap(s, "write", s.write))
 	mcp.AddTool(srv, &mcp.Tool{
@@ -84,7 +93,11 @@ func wrap[A any](s *Server, tool string, f func(c caller, a A) (string, error)) 
 			s.log.refused(client, tool, err)
 			return nil, nil, err
 		}
-		text, err := f(caller{name: client, writePaths: auth.WritePaths(token)}, a)
+		c := caller{name: client, writePaths: auth.WritePaths(token)}
+		if req != nil && req.Extra != nil && token != nil {
+			c.base = req.Extra.Header.Get(baseURLHeader)
+		}
+		text, err := f(c, a)
 		if err != nil {
 			s.log.refused(client, tool, err)
 			return nil, nil, err
@@ -125,32 +138,136 @@ func (s *Server) write(c caller, a WriteArgs) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch {
-	case exists && a.ETag == "":
-		return "", fmt.Errorf("%s already exists: read it and pass its etag to overwrite, or use edit", p)
-	case exists && a.ETag != vault.ETag(cur):
-		return "", fmt.Errorf("%s changed since it was read (etag %s, now %s): read it again", p, a.ETag, vault.ETag(cur))
-	case !exists && a.ETag != "":
-		return "", fmt.Errorf("%s does not exist any more: write without etag to create it", p)
+	if err := checkWriteETag(p, a.ETag, cur, exists); err != nil {
+		return "", err
 	}
-	if err := checkFrontmatter(string(cur), a.Content, exists); err != nil {
+	if a.Upload {
+		if a.Content != "" || a.Encoding != "" {
+			return "", errors.New("upload takes no content or encoding: send the bytes to the URL it returns")
+		}
+		if _, ok := binaryTypes[strings.ToLower(path.Ext(p))]; !ok {
+			return "", fmt.Errorf("%s: upload is for images (PNG, JPEG, GIF, WebP) and PDFs; write text as content", p)
+		}
+		return s.uploads.offer(c, p, a.ETag, s.now())
+	}
+	data, typ, err := writeContent(p, a)
+	if err != nil {
 		return "", fmt.Errorf("%s: %w; nothing written", p, err)
 	}
-	if err := s.checkVolume(c.name, !exists, len(a.Content)); err != nil {
+	return s.store(c, p, cur, exists, data, typ, typ)
+}
+
+// checkWriteETag applies write's rule: an existing file is overwritten only
+// with the etag of its current content, a new one is created without etag.
+func checkWriteETag(p, etag string, cur []byte, exists bool) error {
+	switch {
+	case exists && etag == "":
+		return fmt.Errorf("%s already exists: read it and pass its etag to overwrite, or use edit", p)
+	case exists && etag != vault.ETag(cur):
+		return fmt.Errorf("%s changed since it was read (etag %s, now %s): read it again", p, etag, vault.ETag(cur))
+	case !exists && etag != "":
+		return fmt.Errorf("%s does not exist any more: write without etag to create it", p)
+	}
+	return nil
+}
+
+// store writes data at p for write and for an upload, which have made
+// their checks. typ is the MIME type of a binary file, "" for text; note
+// goes to the audit log.
+func (s *Server) store(c caller, p string, cur []byte, exists bool, data []byte, typ, note string) (string, error) {
+	if typ == "" {
+		if err := checkFrontmatter(string(cur), string(data), exists); err != nil {
+			return "", fmt.Errorf("%s: %w; nothing written", p, err)
+		}
+	}
+	if err := s.checkVolume(c.name, !exists, len(data)); err != nil {
 		return "", err
 	}
-	if err := s.ix.WriteFile(p, []byte(a.Content)); err != nil {
+	if err := s.ix.WriteFile(p, data); err != nil {
 		return "", err
 	}
-	s.countVolume(c.name, !exists, len(a.Content))
-	e := logEntry{Client: c.name, Tool: "write", Path: p, After: intp(len(a.Content))}
+	s.countVolume(c.name, !exists, len(data))
+	e := logEntry{Client: c.name, Tool: "write", Path: p, After: intp(len(data)), Note: note}
 	verb := "Created"
 	if exists {
 		e.Before = intp(len(cur))
 		verb = "Updated"
 	}
 	s.log.change(e)
-	return fmt.Sprintf("%s %s · etag %s", verb, p, vault.ETag([]byte(a.Content))), nil
+	if typ != "" {
+		return fmt.Sprintf("%s %s · %s · %s · etag %s", verb, p, typ, humanSize(len(data)), vault.ETag(data)), nil
+	}
+	return fmt.Sprintf("%s %s · etag %s", verb, p, vault.ETag(data)), nil
+}
+
+// binaryTypes are the files write takes in base64, by extension.
+var binaryTypes = map[string]string{
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".pdf":  "application/pdf",
+}
+
+// writeContent returns the bytes write puts at p and, for a binary file,
+// its MIME type ("" for text).
+func writeContent(p string, a WriteArgs) ([]byte, string, error) {
+	ext := strings.ToLower(path.Ext(p))
+	want, isBinary := binaryTypes[ext]
+	switch a.Encoding {
+	case "", "text":
+		if isBinary {
+			return nil, "", fmt.Errorf("%s files are binary: pass their bytes in base64 with encoding base64", ext)
+		}
+		return []byte(a.Content), "", nil
+	case "base64":
+	default:
+		return nil, "", fmt.Errorf("unknown encoding %q: use text or base64", a.Encoding)
+	}
+	if !isBinary {
+		return nil, "", fmt.Errorf("encoding base64 is for images (PNG, JPEG, GIF, WebP) and PDFs, not %s files; write text as it is", cmp.Or(ext, "extensionless"))
+	}
+	b64 := a.Content
+	// Agents often hold an image as a data URL; the prefix is not part of
+	// the file.
+	if strings.HasPrefix(b64, "data:") {
+		if _, rest, ok := strings.Cut(b64, ";base64,"); ok {
+			b64 = rest
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil {
+		return nil, "", fmt.Errorf("content is not valid base64: %v", err)
+	}
+	if err := checkBinary(ext, data); err != nil {
+		return nil, "", err
+	}
+	return data, want, nil
+}
+
+// checkBinary checks that data is a file of the type binaryTypes gives for
+// ext: an agent cannot store an executable or an HTML page under an image
+// name, and a truncated or mangled upload is caught before it replaces
+// anything.
+func checkBinary(ext string, data []byte) error {
+	want := binaryTypes[ext]
+	if len(data) == 0 {
+		return errors.New("the file is empty")
+	}
+	if len(data) > vault.MaxWriteSize {
+		return fmt.Errorf("the file is %s, the limit is %s", humanSize(len(data)), humanSize(vault.MaxWriteSize))
+	}
+	got, _, _ := strings.Cut(http.DetectContentType(data), ";")
+	if got != want {
+		return fmt.Errorf("the content is %s, not %s as the extension %s says", got, want, ext)
+	}
+	if strings.HasPrefix(want, "image/") {
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+			return fmt.Errorf("not a valid %s: %v", want, err)
+		}
+	}
+	return nil
 }
 
 func (s *Server) edit(c caller, a EditArgs) (string, error) {

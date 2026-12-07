@@ -40,7 +40,7 @@ Then ask Claude something like *"find my active projects and what happened in th
 | **`read`** | One note or text file with line numbers. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). A folder (`Projects`, or `/` for the vault root) is listed instead: subfolders with their note counts, files with their tags. |
 | **`search`** | Text, regex and Bases filters, with fields to show, sorting, grouping and limits. |
 | **`edit`** | Replace an exact fragment of a note: text, a frontmatter property, a new line under a heading. |
-| **`write`** | Create a note or file. Overwriting needs the `etag` from the last `read`, so a change made meanwhile is not lost. |
+| **`write`** | Create a note or file. Overwriting needs the `etag` from the last `read`, so a change made meanwhile is not lost. Images and PDFs (a screenshot, say) come in base64 or, from an agent with a shell, through a one-time upload URL for `curl`. |
 | **`move`** | Rename or move a note or a whole folder and rewrite the links to the moved notes in every note. |
 | **`delete`** | Move a note to the trash folder; lists the notes whose links it breaks. |
 | **Skills** | Every folder with a `SKILL.md` becomes a resource (`skill://<name>`) and a prompt (a slash command in Claude Code). |
@@ -115,7 +115,7 @@ Things read from the vault's `.obsidian/` folder, so you do not have to configur
 
 Nothing needs a restart when the vault changes, including when another program or container (Obsidian Sync, Syncthing, git) writes to it. Before a request, if the index is more than 2 seconds old, the server walks the vault, compares each note's size and mtime and re-reads only the notes that changed. Links, backlinks and tags are updated in the same pass. Because nothing depends on file-system notifications, this also works where they do not arrive: network shares (NFS, SMB), Docker Desktop bind mounts, and a vault shared between containers through a volume. The `.obsidian/` settings above, the instructions file and the skills folders are picked up the same way.
 
-The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `instructions`, `skills`, `trash`, `write_limit` and `http.trusted_proxies` apply without a restart. `vault`, `http.listen` and `audit_log` (or `write_log`) take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
+The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `instructions`, `skills`, `trash`, `write_limit`, `http.trusted_proxies` and `http.public_url` apply without a restart. `vault`, `http.listen` and `audit_log` (or `write_log`) take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
 
 ## Remote mode
 
@@ -135,6 +135,7 @@ vaultmcp -config vaultmcp.yaml http                                           # 
 http:
   listen: [127.0.0.1:8080]          # default
   trusted_proxies: [127.0.0.1]      # whose X-Forwarded-For to believe for `from`
+  public_url: https://vault.example.com  # optional: host of upload URLs (default: from the request)
 auth:
   tokens:                           # written by `token create`
     - name: claude-ai
@@ -161,7 +162,7 @@ The audit log (`audit_log`, formerly `write_log`, which still works) records eve
 
 Failed token checks are counted per client address. A valid token is always served, even from an address that has used up its failures: claude.ai connectors share Anthropic's network with every other user, so a limit that blocked the address would let anyone lock out your agent. Once an address has 20 failures in 10 minutes, further wrong tokens from it get 429 until the window passes; requests without any token are not counted.
 
-**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape; vaultmcp runs in a read-only `scratch` container (nothing but the binary) with no capabilities and no route to the internet, and sees only the vault folder. The audit log goes to `deploy/log/audit.jsonl`.
+**With Docker and Caddy** ([deploy/](deploy/)): Caddy gets a Let's Encrypt certificate and forwards only `/mcp` requests that carry a token of the right shape, and the one-time upload URLs of `write`; vaultmcp runs in a read-only `scratch` container (nothing but the binary) with no capabilities and no route to the internet, and sees only the vault folder. The audit log goes to `deploy/log/audit.jsonl`.
 
 ```bash
 cd deploy
