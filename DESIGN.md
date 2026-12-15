@@ -101,7 +101,7 @@ Resulting `instructions`:
 
 | Tool | What it does |
 |---|---|
-| `read(path, offset?, limit?)` | Raw text with line numbers + `etag` + an `obsidian://open` link (vault name from `obsidian_vault`, default the folder name). `path` is a path or a note name as in `[[…]]` (`Home`). Long files are read in parts. A folder (or `""` for the vault root) is listed instead, see below. |
+| `read(path, offset?, limit?)` | Raw text with line numbers + `etag` + an `obsidian://open` link as a separate text content block (vault name from `obsidian_vault`, default the folder name). `path` is a path or a note name as in `[[…]]` (`Home`). Long files are read in parts. A folder (or `""` for the vault root) is listed instead, see below. |
 | `write(path, content, etag?)` | Create a note. Overwriting an existing one requires the `etag` from the last `read`. |
 | `edit(path, old, new, replace_all?, etag?)` | Replace a fragment, like Edit in Claude Code: `old` must occur exactly once. Frontmatter properties are edited the same way, and text is inserted under a heading (`old: "## Log\n"`, `new: "## Log\n- 2026-12-06 — …\n"`). |
 | `search(...)` | The only search tool, see §6. Replaces list, grep, tags, properties, backlinks. |

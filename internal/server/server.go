@@ -340,7 +340,7 @@ func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Serv
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "read",
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
-			"The second line of the answer is an obsidian:// link that opens the file in Obsidian, for the user. " +
+			"A file's answer has a second text block, an obsidian:// link that opens the file in Obsidian, for the user. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
 			"Use offset and limit (in lines) for long files. " +
 			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; a PDF as the text of its pages with the pictures in them (offset and limit then count pages); other binary files only as their type and size. " +
@@ -471,6 +471,9 @@ func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArg
 		return nil, nil, err
 	}
 	res := textResult(text)
+	if target.obsidian != "" {
+		res.Content = append(res.Content, &mcp.TextContent{Text: target.obsidian})
+	}
 	for _, img := range target.images {
 		res.Content = append(res.Content, img)
 	}
@@ -479,7 +482,10 @@ func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArg
 
 // Read implements the read tool. For an image it returns only the text part.
 func (s *Server) Read(a ReadArgs) (string, error) {
-	text, _, err := s.read(a)
+	text, t, err := s.read(a)
+	if t.obsidian != "" {
+		text += t.obsidian + "\n"
+	}
 	return text, err
 }
 
@@ -493,11 +499,10 @@ func (s *Server) read(a ReadArgs) (string, readTarget, error) {
 		return text, readTarget{path: dir, folder: true}, err
 	}
 	text, t, err := readFile(snap, a)
-	if err != nil {
-		return text, t, err
+	if err == nil {
+		t.obsidian = obsidianURL(s.state().cfg.ObsidianVaultName(), t.path)
 	}
-	header, rest, _ := strings.Cut(text, "\n")
-	return header + "\n" + obsidianURL(s.state().cfg.ObsidianVaultName(), t.path) + "\n" + rest, t, nil
+	return text, t, err
 }
 
 // obsidianURL is the link that opens the file p in the Obsidian app.

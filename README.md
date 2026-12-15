@@ -37,7 +37,7 @@ Then ask Claude something like *"find my active projects and what happened in th
 | | |
 |---|---|
 | **Instructions** | A short guide to the tools, then your vault's instructions file (`AGENTS.md` or `CLAUDE.md`) and a list of your skills. Clients such as Claude Code put this into the agent's context automatically. |
-| **`read`** | One note or text file with line numbers, and an `obsidian://` link that opens it in Obsidian. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). A folder (`Projects`, or `/` for the vault root) is listed instead: subfolders with their note counts, files with their tags. |
+| **`read`** | One note or text file with line numbers; a separate content block carries an `obsidian://` link that opens it in Obsidian. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). A folder (`Projects`, or `/` for the vault root) is listed instead: subfolders with their note counts, files with their tags. |
 | **`search`** | Text, regex and Bases filters, with fields to show, sorting, grouping and limits. |
 | **`edit`** | Replace an exact fragment of a note: text, a frontmatter property, a new line under a heading. |
 | **`write`** | Create a note or file. Overwriting needs the `etag` from the last `read`, so a change made meanwhile is not lost. |

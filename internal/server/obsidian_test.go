@@ -1,10 +1,13 @@
 package server_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/tochka/vaultmcp/internal/server"
 )
@@ -16,7 +19,7 @@ func TestReadObsidianLink(t *testing.T) {
 		folder string            // name of the vault folder
 		files  map[string]string // extra files written to the vault
 		path   string
-		want   string // the second line of the answer
+		want   string // the text of the second content block
 	}{
 		{name: "a note's path loses .md and its slashes, spaces and Cyrillic are percent-encoded like in Obsidian's own links",
 			vault: "My", folder: "vault",
@@ -60,13 +63,12 @@ func TestReadObsidianLink(t *testing.T) {
 					}
 				}
 			})
-			out, isErr := call(t, cs, "read", map[string]any{"path": tt.path})
-			if isErr {
-				t.Fatalf("read %s failed: %s", tt.path, out)
+			blocks := readBlocks(t, cs, tt.path)
+			if len(blocks) < 2 || blocks[1] != tt.want {
+				t.Errorf("read %s: content blocks %q, want the second to be %q", tt.path, blocks, tt.want)
 			}
-			lines := strings.SplitN(out, "\n", 3)
-			if len(lines) < 2 || lines[1] != tt.want {
-				t.Errorf("read %s: second line\n got: %q\nwant: %q\nwhole answer:\n%s", tt.path, lines[min(1, len(lines)-1)], tt.want, out)
+			if strings.Contains(blocks[0], "obsidian://") {
+				t.Errorf("read %s: the link is also in the note's text:\n%s", tt.path, blocks[0])
 			}
 		})
 	}
@@ -74,8 +76,29 @@ func TestReadObsidianLink(t *testing.T) {
 
 func TestReadFolderHasNoObsidianLink(t *testing.T) {
 	cs := connect(t)
-	out, _ := call(t, cs, "read", map[string]any{"path": "Projects"})
-	if strings.Contains(out, "obsidian://") {
-		t.Errorf("a folder listing has no Obsidian link:\n%s", out)
+	if blocks := readBlocks(t, cs, "Projects"); len(blocks) != 1 || strings.Contains(blocks[0], "obsidian://") {
+		t.Errorf("a folder listing is one text block without an Obsidian link, got %q", blocks)
 	}
+}
+
+// readBlocks reads path and returns its content blocks: text as is, an image as "image".
+func readBlocks(t *testing.T, cs *mcp.ClientSession, path string) []string {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read", Arguments: map[string]any{"path": path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, c := range res.Content {
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			out = append(out, c.Text)
+		case *mcp.ImageContent:
+			out = append(out, "image")
+		}
+	}
+	if res.IsError {
+		t.Fatalf("read %s failed: %q", path, out)
+	}
+	return out
 }
