@@ -148,7 +148,7 @@ func TestReadTool(t *testing.T) {
 		t.Errorf("read Alpha:\n%s", out)
 	}
 	out, _ = call(t, cs, "read", map[string]any{"path": "Projects/Alpha.md", "offset": 9, "limit": 2})
-	if !strings.Contains(out, "lines 9–10 of") || !strings.Contains(out, "offset 11") || strings.Count(out, "\n") != 3 {
+	if !strings.Contains(out, "lines 9–10 of") || !strings.Contains(out, "offset 11") || strings.Count(out, "\n") != 4 {
 		t.Errorf("read with offset:\n%s", out)
 	}
 	for _, p := range []string{"../etc/passwd", ".obsidian/app.json", "Nope"} {

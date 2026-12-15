@@ -4,6 +4,10 @@
 
 vault: /path/to/vault
 
+# The vault's name in Obsidian, for the obsidian://open links that read returns.
+# Default: the name of the vault folder.
+# obsidian_vault: My
+
 # Agent instructions: the first file that exists (paths relative to the vault root).
 # Default: [AGENTS.md, CLAUDE.md]
 instructions: [AGENTS.md, CLAUDE.md]

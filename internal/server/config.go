@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -15,11 +16,15 @@ import (
 
 // Config is the server configuration file.
 type Config struct {
-	Vault        string   `yaml:"vault"`
-	Instructions []string `yaml:"instructions"` // first existing file wins
-	Skills       []string `yaml:"skills"`       // folders whose subfolders hold SKILL.md; none by default
-	Exclude      []string `yaml:"exclude"`      // folders never indexed nor served
-	Trash        string   `yaml:"trash"`
+	Vault string `yaml:"vault"`
+	// ObsidianVault is the vault's name in Obsidian, used in the
+	// obsidian://open links that read returns. Unset means the name of the
+	// vault folder, which is what Obsidian shows unless the vault was renamed.
+	ObsidianVault string   `yaml:"obsidian_vault"`
+	Instructions  []string `yaml:"instructions"` // first existing file wins
+	Skills        []string `yaml:"skills"`       // folders whose subfolders hold SKILL.md; none by default
+	Exclude       []string `yaml:"exclude"`      // folders never indexed nor served
+	Trash         string   `yaml:"trash"`
 	// HideFromSearch: folders search skips unless a request includes them.
 	// Unset means the templates folder found in .obsidian/ and the trash.
 	HideFromSearch []string `yaml:"hide_from_search"`
@@ -94,6 +99,14 @@ func (c *Config) AuditLogFile() string {
 		return c.AuditLog
 	}
 	return c.WriteLog
+}
+
+// ObsidianVaultName is the vault's name for obsidian:// links.
+func (c *Config) ObsidianVaultName() string {
+	if c.ObsidianVault != "" {
+		return c.ObsidianVault
+	}
+	return filepath.Base(filepath.Clean(c.Vault))
 }
 
 // VaultOptions turns the config into index options.

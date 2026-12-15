@@ -95,7 +95,7 @@ func TestReadAttachment(t *testing.T) {
 			denyText: []string{"8×8"}},
 		{name: "a scanned PDF says it has no text layer and returns at most 8 pictures",
 			file: "Files/scan.pdf", data: testdata(t, "scan.pdf"), images: 8,
-			wantText: []string{"pages 1–10 of 10\nThese pages have no text layer", "--- page 8\n[image 67×40: picture 8 below]\n",
+			wantText: []string{"pages 1–10 of 10\n", "\nThese pages have no text layer", "--- page 8\n[image 67×40: picture 8 below]\n",
 				"--- page 9\n[image 68×40: not returned, this answer is full: read with offset 9 and limit 1]\n"}},
 		{name: "offset reaches the pictures of later pages",
 			file: "Files/scan.pdf", data: testdata(t, "scan.pdf"), args: map[string]any{"offset": 10}, images: 1,

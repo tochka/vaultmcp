@@ -1,6 +1,9 @@
 # vaultmcp config for deploy/compose.yaml. Paths are inside the container.
 
 vault: /vault
+# The vault's name in Obsidian, for the obsidian://open links that read
+# returns. Set it: the default, the folder name, is "vault" here.
+# obsidian_vault: My
 audit_log: /log/audit.jsonl
 timezone: UTC
 
