@@ -147,10 +147,13 @@ func TestReadAttachment(t *testing.T) {
 			if c.wantMIME != "" {
 				want = 1
 			}
-			if len(res.Content) != 1+want {
-				t.Fatalf("want text and %d images, got %d items", want, len(res.Content))
+			if len(res.Content) != 2+want {
+				t.Fatalf("want text, the Obsidian link and %d images, got %d items", want, len(res.Content))
 			}
-			for _, item := range res.Content[1:] {
+			if link, ok := res.Content[1].(*mcp.TextContent); !ok || !strings.HasPrefix(link.Text, "obsidian://open?") {
+				t.Errorf("want the Obsidian link second, got %#v", res.Content[1])
+			}
+			for _, item := range res.Content[2:] {
 				if _, ok := item.(*mcp.ImageContent); !ok {
 					t.Errorf("want an image, got %T", item)
 				}
@@ -158,7 +161,7 @@ func TestReadAttachment(t *testing.T) {
 			if c.wantMIME == "" {
 				return
 			}
-			img := res.Content[1].(*mcp.ImageContent)
+			img := res.Content[2].(*mcp.ImageContent)
 			if img.MIMEType != c.wantMIME {
 				t.Errorf("MIME %s, want %s", img.MIMEType, c.wantMIME)
 			}

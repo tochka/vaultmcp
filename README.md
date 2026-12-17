@@ -37,7 +37,7 @@ Then ask Claude something like *"find my active projects and what happened in th
 | | |
 |---|---|
 | **Instructions** | A short guide to the tools, then your vault's instructions file (`AGENTS.md` or `CLAUDE.md`) and a list of your skills. Clients such as Claude Code put this into the agent's context automatically. |
-| **`read`** | One note or text file with line numbers. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). A folder (`Projects`, or `/` for the vault root) is listed instead: subfolders with their note counts, files with their tags. |
+| **`read`** | One note or text file with line numbers; a separate content block carries an `obsidian://` link that opens it in Obsidian. Accepts a path (`Projects/Alpha.md`) or a note name as you would write it in a link (`Alpha`). A folder (`Projects`, or `/` for the vault root) is listed instead: subfolders with their note counts, files with their tags. |
 | **`search`** | Text, regex and Bases filters, with fields to show, sorting, grouping and limits. |
 | **`edit`** | Replace an exact fragment of a note: text, a frontmatter property, a new line under a heading. |
 | **`write`** | Create a note or file. Overwriting needs the `etag` from the last `read`, so a change made meanwhile is not lost. |
@@ -92,6 +92,7 @@ A YAML file, all optional except `vault`. See [config.example.yaml](config.examp
 
 ```yaml
 vault: /path/to/vault
+obsidian_vault: My                     # vault name in obsidian:// links read returns; default: the folder name
 instructions: [AGENTS.md, CLAUDE.md]   # first file found is sent to the agent
 skills: [.agents/skills]               # folders with <skill>/SKILL.md
 exclude: [Private]                     # never indexed or readable
@@ -115,7 +116,7 @@ Things read from the vault's `.obsidian/` folder, so you do not have to configur
 
 Nothing needs a restart when the vault changes, including when another program or container (Obsidian Sync, Syncthing, git) writes to it. Before a request, if the index is more than 2 seconds old, the server walks the vault, compares each note's size and mtime and re-reads only the notes that changed. Links, backlinks and tags are updated in the same pass. Because nothing depends on file-system notifications, this also works where they do not arrive: network shares (NFS, SMB), Docker Desktop bind mounts, and a vault shared between containers through a volume. The `.obsidian/` settings above, the instructions file and the skills folders are picked up the same way.
 
-The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `instructions`, `skills`, `trash`, `write_limit` and `http.trusted_proxies` apply without a restart. `vault`, `http.listen` and `audit_log` (or `write_log`) take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
+The config file is re-read within a second of an edit, so `token create` and `revoke`, `read_only`, `exclude`, `hide_from_search`, `timezone`, `obsidian_vault`, `instructions`, `skills`, `trash`, `write_limit` and `http.trusted_proxies` apply without a restart. `vault`, `http.listen` and `audit_log` (or `write_log`) take effect only on a restart; the server logs a warning when they change. If an edit leaves the file invalid, the server keeps the last valid settings, and the HTTP mode refuses every request until the file is fixed, so that a broken edit cannot leave a revoked token working. Over stdio the client's session keeps the tools, instructions and skills it started with; the other settings still apply to it.
 
 ## Remote mode
 

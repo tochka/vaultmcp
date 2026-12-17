@@ -118,7 +118,10 @@ func (l *auditLog) refused(client, tool string, err error, attrs ...slog.Attr) {
 type readTarget struct {
 	path   string // the file read, or the folder listed
 	folder bool
-	images []*mcp.ImageContent // sent after the text: the picture, or those of a PDF
+	// obsidian is the obsidian://open link of the file read, sent as a
+	// content block of its own after the text.
+	obsidian string
+	images   []*mcp.ImageContent // sent after the text: the picture, or those of a PDF
 }
 
 func (l *auditLog) read(client string, a ReadArgs, t readTarget, bytes int, err error) {

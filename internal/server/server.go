@@ -340,6 +340,7 @@ func (s *Server) mcpServer(st *state, version string, writeTools bool) *mcp.Serv
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "read",
 		Description: "Read a note or any text file of the vault, raw, with line numbers and an etag. " +
+			"A file's answer has a second text block, an obsidian:// link that opens the file in Obsidian, for the user. " +
 			"path is a vault path (Folder/Note.md) or a note name as written inside [[…]]. " +
 			"Use offset and limit (in lines) for long files. " +
 			"An image (PNG, JPEG, GIF, WebP) comes back as an image, scaled down if large; a PDF as the text of its pages with the pictures in them (offset and limit then count pages); other binary files only as their type and size. " +
@@ -470,6 +471,9 @@ func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArg
 		return nil, nil, err
 	}
 	res := textResult(text)
+	if target.obsidian != "" {
+		res.Content = append(res.Content, &mcp.TextContent{Text: target.obsidian})
+	}
 	for _, img := range target.images {
 		res.Content = append(res.Content, img)
 	}
@@ -478,7 +482,10 @@ func (s *Server) readTool(_ context.Context, req *mcp.CallToolRequest, a ReadArg
 
 // Read implements the read tool. For an image it returns only the text part.
 func (s *Server) Read(a ReadArgs) (string, error) {
-	text, _, err := s.read(a)
+	text, t, err := s.read(a)
+	if t.obsidian != "" {
+		text += t.obsidian + "\n"
+	}
 	return text, err
 }
 
@@ -491,7 +498,23 @@ func (s *Server) read(a ReadArgs) (string, readTarget, error) {
 		text, err := s.listFolder(snap, dir, a)
 		return text, readTarget{path: dir, folder: true}, err
 	}
-	return readFile(snap, a)
+	text, t, err := readFile(snap, a)
+	if err == nil {
+		t.obsidian = obsidianURL(s.state().cfg.ObsidianVaultName(), t.path)
+	}
+	return text, t, err
+}
+
+// obsidianURL is the link that opens the file p in the Obsidian app.
+func obsidianURL(vaultName, p string) string {
+	// Obsidian finds a note by its path without .md, while other files keep
+	// their extension. It builds these links with JavaScript's
+	// encodeURIComponent, which writes a space as %20 and "/" as %2F.
+	// QueryEscape matches it except that it writes a space as "+", which
+	// Obsidian would read literally, and also escapes !'()*, which decode
+	// the same.
+	enc := func(v string) string { return strings.ReplaceAll(url.QueryEscape(v), "+", "%20") }
+	return "obsidian://open?vault=" + enc(vaultName) + "&file=" + enc(strings.TrimSuffix(p, ".md"))
 }
 
 func readFile(snap *vault.Snapshot, a ReadArgs) (string, readTarget, error) {
